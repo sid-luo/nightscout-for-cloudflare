@@ -2759,8 +2759,8 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
         [lower, now],
         budget,
         normalizeRealtimeDeviceStatus,
-        this.alertDeviceStatusQueries.read(recentStatement, cacheFields, lower, now, () =>
-          this.ctx.storage.sql.exec<DbDocument>(recentStatement, lower, now)),
+        { rows: this.alertDeviceStatusQueries.read(recentStatement, cacheFields, lower, now, () =>
+          this.ctx.storage.sql.exec<DbDocument>(recentStatement, lower, now)) },
       );
       // Preserve the original future predicate and order; its first matching
       // timestamp is also the cache's exact next activation boundary.
@@ -2779,7 +2779,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
         [now],
         budget,
         normalizeRealtimeDeviceStatus,
-        futureRow === undefined ? [] : [futureRow],
+        { rows: futureRow === undefined ? [] : [futureRow] },
       );
       result.devicestatus.push(...future);
       this.alertDeviceStatusCheckpoint.persist(this.alertDeviceStatusQueries);
