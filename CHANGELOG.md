@@ -6,6 +6,10 @@ This log covers Nightscout for Cloudflare changes. The upstream Nightscout
 version is tracked separately. Existing users should follow the
 [upgrade instructions](README.md#2-upgrading). Upgrades currently support only instances deployed with the quick installer.
 
+## 20261129-beta — Profile Editor loop with one-minute glucose readings (testing)
+
+Fixed a dashboard loop that prompted users to create a Profile when frequent glucose readings filled the realtime response. The response keeps the newest glucose reading, current Profile and latest zero-duration Profile Switch, dropping older points from the response only when necessary. The full history stays in the database. This beta builds on 20261023-beta and keeps its default limit of 50,000 Entries per request.
+
 ## 20261023-beta — Larger Entries request compatibility (2026-10-23, testing)
 
 Builds on 20261022-beta and allows up to 50,000 Entries per request by default for apps that fetch larger histories. The upstream Nightscout and API versions remain unchanged.

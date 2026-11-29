@@ -18,9 +18,9 @@ without renting a separate server or MongoDB service.
 It is an independent, unofficial port, not an official Nightscout release.
 Actual costs depend on your Cloudflare plan and usage.
 
-Nightscout for Cloudflare version: **20261023-beta**
+Nightscout for Cloudflare version: **20261129-beta**
 
-This branch contains the **20261023-beta** testing source. The Chinese and English upgrade pages now default to **20261023-beta**, with **20261022-beta** and stable **1.4.0** also available for manual selection. New web-installer installations still use **1.4.0**. Check and confirm the original instance before upgrading.
+This branch contains **20261129-beta**, a test build for people whose Nightscout site keeps prompting them to create a Profile when glucose readings arrive every minute.
 
 Upstream Nightscout version: **15.0.8**
 
@@ -41,7 +41,9 @@ Nightscout is a great project. As a long-time user, I hope more people can deplo
 - Preview and clean up glucose, treatment and device-status records, and manage Profiles in Admin Tools.
 - Enable data sources and Webhooks as needed. Newly added integrations are disabled by default; real third-party compatibility is still being validated.
 
-## What is new in 20261023-beta
+## What is new in 20261129-beta
+
+- Fixed a loop that sent the dashboard back to the Profile Editor when glucose readings arrived every minute. The chart now keeps room for the current Profile and the latest zero-duration Profile Switch. The full glucose history stays in the database.
 
 - Allow up to 50,000 Entries per request by default for apps that fetch larger histories.
 
@@ -82,7 +84,7 @@ Nightscout. It keeps the upstream Nightscout version and the port version
 separate:
 
 - Nightscout upstream version: **15.0.8**
-- Nightscout for Cloudflare version: **20261023-beta**
+- Nightscout for Cloudflare version: **20261129-beta**
 
 The upstream Admin Tools still provide their corresponding functions, but this
 port stores records in SQLite Durable Objects instead of MongoDB. Some visible

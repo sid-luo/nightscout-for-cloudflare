@@ -18,9 +18,9 @@ Cloudflare，无需单独租用服务器或 MongoDB 服务。
 这是独立的非官方移植版，不是 Nightscout 官方发布。
 实际费用取决于 Cloudflare 套餐和用量。
 
-Nightscout for Cloudflare 版本：**20261023-beta**
+Nightscout for Cloudflare 版本：**20261129-beta**
 
-本分支为 **20261023-beta** 测试版源码。中英文升级页现已默认选中 **20261023-beta**，也可手动选择 **20261022-beta** 或正式版 **1.4.0**。快速安装器新安装仍使用 **1.4.0**；核对并确认原实例后升级。
+本分支为 **20261129-beta** 测试版源码，包含对每分钟上传血糖时网页反复提示创建 Profile 的修复。
 
 Nightscout 上游版本：**15.0.8**
 
@@ -41,7 +41,9 @@ Nightscout 是一个伟大的项目。作为多年的用户，我希望更多人
 - 在 Admin Tools 中预览、清理血糖、治疗和设备状态记录，管理 Profile。
 - 按需启用数据来源与 Webhook；新增接入默认关闭，真实第三方兼容范围仍在验证。
 
-## 20261023-beta 更新内容
+## 20261129-beta 更新内容
+
+- 修复每分钟上传血糖时，网页可能反复跳转到 Profile 编辑器的问题。实时图表会为当前 Profile 和最近一次零时长 Profile Switch 保留空间，已有的血糖历史继续保存在数据库中。
 
 - 默认支持单次请求最多 50,000 条 Entries，兼容需要读取较多历史记录的应用。
 
@@ -80,7 +82,7 @@ Nightscout for Cloudflare 是 Nightscout 的独立、非官方 Cloudflare
 移植版本。Nightscout 上游版本和移植版本使用各自独立的版本号：
 
 - Nightscout 上游版本：**15.0.8**
-- Nightscout for Cloudflare 版本：**20261023-beta**
+- Nightscout for Cloudflare 版本：**20261129-beta**
 
 原版 Admin Tools 的对应功能仍然保留，但本项目使用 SQLite Durable Objects
 存储数据，而不是 MongoDB。因此，页面中的部分名称会调整为与实际存储方式无关

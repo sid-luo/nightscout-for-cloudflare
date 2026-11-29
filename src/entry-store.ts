@@ -117,7 +117,7 @@ import {
 import {
   buildRealtimeTreatmentBuckets,
   buildRealtimeRetroDeviceStatus,
-  filterRealtimePublicProfiles,
+  removePrivateProfileStores,
   normalizeRealtimeDdataDocument,
   normalizeRealtimeDeviceStatus,
   normalizeRealtimeDocument,
@@ -826,22 +826,31 @@ class RealtimeJsonBudget {
     }
   }
 
-  reserveArrayItem(value: unknown, priorItems: number): boolean {
+  reserveArrayItem(value: unknown, priorItems: number, oldestFirstSgvs?: unknown[]): boolean {
     const metrics = realtimeJsonMetrics(value, true);
-    if (
-      !realtimeDocumentShapeAllowed(metrics) ||
-      this.usedNodes + metrics.nodes > REALTIME_SNAPSHOT_MAX_NODES ||
-      this.usedDocuments + 1 > REALTIME_SNAPSHOT_MAX_DOCUMENTS
-    ) {
-      return false;
-    }
+    if (!realtimeDocumentShapeAllowed(metrics)) return false;
+    let nodes = this.usedNodes + metrics.nodes;
+    let documents = this.usedDocuments + 1;
+    if (!oldestFirstSgvs && (nodes > REALTIME_SNAPSHOT_MAX_NODES ||
+      documents > REALTIME_SNAPSHOT_MAX_DOCUMENTS)) return false;
     // Stringify only after the iterative shape walk has established safe
     // depth, node, and scalar bounds.
-    const addedBytes = realtimeJsonBytes(value) + (priorItems === 0 ? 0 : 1);
-    if (this.usedBytes + addedBytes > REALTIME_SNAPSHOT_MAX_BYTES) return false;
-    this.usedBytes += addedBytes;
-    this.usedNodes += metrics.nodes;
-    this.usedDocuments += 1;
+    let bytes = this.usedBytes + realtimeJsonBytes(value) + (priorItems === 0 ? 0 : 1);
+    let trim = 0;
+    while (bytes > REALTIME_SNAPSHOT_MAX_BYTES || nodes > REALTIME_SNAPSHOT_MAX_NODES ||
+      documents > REALTIME_SNAPSHOT_MAX_DOCUMENTS) {
+      // A Profile or its switch can displace older SGVs. Keep the newest SGV
+      // and commit the trim only if the complete document actually fits.
+      if (oldestFirstSgvs === undefined || trim + 1 >= oldestFirstSgvs.length) return false;
+      const oldest = oldestFirstSgvs[trim++];
+      bytes -= realtimeJsonBytes(oldest) + 1; // the separator before the next SGV
+      nodes -= realtimeJsonMetrics(oldest).nodes;
+      documents--;
+    }
+    if (trim > 0) oldestFirstSgvs?.splice(0, trim);
+    this.usedBytes = bytes;
+    this.usedNodes = nodes;
+    this.usedDocuments = documents;
     return true;
   }
 }
@@ -3602,11 +3611,9 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       dbstats: sqliteNightscoutDatabaseStats(this.ctx.storage.sql.databaseSize),
     };
 
-    // Deterministic truncation priority starts with SGVs so oversized profile
-    // or device-status documents cannot erase the glucose stream required by
-    // monitoring and closed-loop clients. Each SQL cursor stops as soon as the
-    // shared serialized output budget is exhausted; no large result is
-    // materialized with toArray() before accounting.
+    // Start with the newest SGVs. The latest Profile and the zero-duration
+    // Profile Switch carried by the upstream loader can reclaim
+    // space from the older end of this history after it is in display order.
     let budget = new RealtimeJsonBudget(snapshot);
     for (const row of this.cachedRealtimeEntries(now, frame, realtimeSgvQuery(frame, 1000))) {
       const entry = toPublicEntry(toDocument(row));
@@ -3631,7 +3638,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     }
     snapshot.sgvs.reverse();
 
-    const profiles = this.realtimeDocuments(
+    snapshot.profiles = this.realtimeDocuments(
       `SELECT id, body, sort_time
        FROM documents
        WHERE collection = 'profile'
@@ -3639,14 +3646,12 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
        LIMIT 1`,
       [],
       budget,
-      (document) => normalizeRealtimeDdataDocument(document, false),
-    );
-    snapshot.profiles = mode === "root"
-      ? filterRealtimePublicProfiles(profiles)
-      : profiles;
-    budget = new RealtimeJsonBudget(
-      snapshot,
-      snapshot.sgvs.length + snapshot.profiles.length,
+      (document) => {
+        const profile = normalizeRealtimeDdataDocument(document, false);
+        if (mode === "root") removePrivateProfileStores(profile);
+        return profile;
+      },
+      { oldestFirstSgvs: snapshot.sgvs },
     );
 
     const rawDeviceStatus = this.realtimeRawDeviceStatus(
@@ -3791,6 +3796,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
         [now - RUNTIME_RECENT_MUTATION_WINDOW_MS],
         budget,
         normalize,
+        { priorItems: treatments.length, skipIds: seen },
       ));
     }
 
@@ -3810,6 +3816,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       frame ? [now - PROFILE_SWITCH_WINDOW_MS, now] : [now - PROFILE_SWITCH_WINDOW_MS],
       budget,
       normalize,
+      { oldestFirstSgvs: snapshot.sgvs, priorItems: treatments.length, skipIds: seen },
     ));
 
     for (const eventType of AGE_TREATMENT_EVENT_TYPES) {
@@ -3829,6 +3836,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
           : [eventType, now - AGE_TREATMENT_WINDOW_MS],
         budget,
         normalize,
+        { priorItems: treatments.length, skipIds: seen },
       ));
     }
     treatments.sort((left, right) => Number(left.mills) - Number(right.mills));
@@ -4029,10 +4037,16 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     bindings: SqlStorageValue[],
     budget: RealtimeJsonBudget,
     normalize: (document: RealtimeDocument) => RealtimeDocument,
-    rows?: Iterable<DbDocument>,
+    options: {
+      rows?: Iterable<DbDocument>;
+      oldestFirstSgvs?: unknown[];
+      priorItems?: number;
+      skipIds?: ReadonlySet<string>;
+    } = {},
   ): RealtimeDocument[] {
     const documents: RealtimeDocument[] = [];
-    for (const row of rows ?? this.cachedAuxiliaryRows(statement, bindings)) {
+    for (const row of options.rows ?? this.cachedAuxiliaryRows(statement, bindings)) {
+      if (options.skipIds?.has(row.id)) continue;
       if (!realtimeStoredBodyAllowed(row.body)) break;
       let parsed: RealtimeDocument;
       try {
@@ -4047,7 +4061,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       // normalization, so an over-deep body cannot reach JSON.stringify().
       if (!realtimeDocumentShapeAllowed(realtimeJsonMetrics(parsed, true))) break;
       const normalized = normalize(parsed);
-      if (!budget.reserveArrayItem(normalized, documents.length)) break;
+      if (!budget.reserveArrayItem(normalized, (options.priorItems ?? 0) + documents.length, options.oldestFirstSgvs)) break;
       documents.push(normalized);
     }
     return documents;
@@ -4068,8 +4082,8 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     const bindings = frame ? [lower, now] : [lower];
     return this.realtimeDocuments(statement, bindings, budget,
       normalizeRealtimeDeviceStatus,
-      this.realtimeDeviceStatusQueries.read(lower, frame, () =>
-        this.ctx.storage.sql.exec<DbDocument>(statement, ...bindings)),
+      { rows: this.realtimeDeviceStatusQueries.read(lower, frame, () =>
+        this.ctx.storage.sql.exec<DbDocument>(statement, ...bindings)) },
     );
   }
 

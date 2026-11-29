@@ -350,23 +350,25 @@ export function buildRealtimeRetroDeviceStatus(
     .sort((left, right) => Number(left.mills) - Number(right.mills));
 }
 
-export function filterRealtimePublicProfiles(
-  documents: RealtimeDocument[],
-): RealtimeDocument[] {
-  const profiles = documents.map(cloneDocument);
-  const first = profiles[0];
+export function removePrivateProfileStores(profile: RealtimeDocument): void {
   if (
-    first !== undefined &&
-    typeof first.store === "object" &&
-    first.store !== null &&
-    !Array.isArray(first.store)
+    typeof profile.store === "object" &&
+    profile.store !== null &&
+    !Array.isArray(profile.store)
   ) {
-    const profileStore = first.store as Record<string, unknown>;
+    const profileStore = profile.store as Record<string, unknown>;
     for (const name of Object.keys(profileStore)) {
       // Preserve the locked v15.0.7 `> 0` condition exactly.
       if (name.indexOf("@@@@@") > 0) delete profileStore[name];
     }
   }
+}
+
+export function filterRealtimePublicProfiles(
+  documents: RealtimeDocument[],
+): RealtimeDocument[] {
+  const profiles = documents.map(cloneDocument);
+  if (profiles[0] !== undefined) removePrivateProfileStores(profiles[0]);
   return profiles;
 }
 
