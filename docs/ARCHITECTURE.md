@@ -930,9 +930,11 @@ supports ordered sorts over those fields and type. Unsupported operators,
 nested/array/mixed-type behavior and unsafe fields fail closed rather than
 being silently ignored. A `dateString` scan or other unindexed candidate set
 that would cross 10,000 rows fails closed with HTTP 413; synchronous delete and
-per-document revision cleanup are capped at 128. Bodies are capped at 512 KiB
-and upload batches at 100. These are explicit Free-plan controls rather than
-claims that SQLite and Mongo have identical unbounded behavior.
+per-document revision cleanup are capped at 128. The v1 and v2 Entries POST
+routes default to 10,000 records per upload, with an optional
+`ENTRIES_MAX_BATCH_SIZE` override. JSON uploads have a separate 4 MiB body
+limit and require authorization outside the body above 512 KiB. Form uploads
+and the Entries preview keep their 512 KiB limit.
 
 Treatments and device status now share an internal SQLite repository and DO RPC
 boundary for:

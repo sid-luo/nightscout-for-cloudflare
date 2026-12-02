@@ -120,6 +120,7 @@ import {
 export { DexcomShareConnector, EntryStore, SourceConnector, WebhookDelivery };
 
 const MAX_BODY_BYTES = 512 * 1024;
+const MAX_ENTRIES_JSON_BODY_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TENANT = "demo";
 const TENANT = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const OBJECT_ID = /^[0-9a-f]{24}$/i;
@@ -177,6 +178,7 @@ type AppEnv = Omit<Env, "API_SECRET"> & DexcomShareEnvironment & SourceEnvironme
   SOURCE_CONNECTOR: DurableObjectNamespace<SourceConnector>;
   API_SECRET?: string;
   API3_MAX_LIMIT?: string;
+  ENTRIES_MAX_BATCH_SIZE?: string;
   ENTRIES_MAX_COUNT?: string;
   ALLOW_UNRESTRICTED_FRAME_EMBEDDING?: string;
   AUTH_DEFAULT_ROLES?: string;
@@ -698,14 +700,25 @@ function formBody(text: string): unknown {
 async function readBoundedBody(
   request: Request,
   allowEmpty = false,
+  expandedJsonBody?: { maximumBytes: number; authorize: () => Promise<unknown> },
 ): Promise<unknown> {
-  const declared = request.headers.get("Content-Length");
-  if (declared !== null && Number(declared) > MAX_BODY_BYTES) {
-    throw new ApiError(413, "body_too_large", "request body exceeds 512 KiB");
+  const isForm = request.headers.get("Content-Type")?.toLowerCase()
+    .includes("application/x-www-form-urlencoded");
+  const expansion = isForm ? undefined : expandedJsonBody;
+  let authorizeExpansion = expansion?.authorize;
+  const maxBodyBytes = expansion?.maximumBytes ?? MAX_BODY_BYTES;
+  const sizeError = `request body exceeds ${maxBodyBytes / 1024} KiB`;
+  const declared = Number(request.headers.get("Content-Length"));
+  if (declared > maxBodyBytes) {
+    throw new ApiError(413, "body_too_large", sizeError);
   }
   if (request.body === null) {
     if (allowEmpty) return undefined;
     throw new ApiError(400, "invalid_json", "request body is required");
+  }
+  if (declared > MAX_BODY_BYTES && authorizeExpansion !== undefined) {
+    await authorizeExpansion();
+    authorizeExpansion = undefined;
   }
 
   const reader = request.body.getReader();
@@ -715,9 +728,18 @@ async function readBoundedBody(
     const result = await reader.read();
     if (result.done) break;
     total += result.value.byteLength;
-    if (total > MAX_BODY_BYTES) {
+    if (total > maxBodyBytes) {
       await reader.cancel();
-      throw new ApiError(413, "body_too_large", "request body exceeds 512 KiB");
+      throw new ApiError(413, "body_too_large", sizeError);
+    }
+    if (total > MAX_BODY_BYTES && authorizeExpansion !== undefined) {
+      try {
+        await authorizeExpansion();
+      } catch (error) {
+        await reader.cancel();
+        throw error;
+      }
+      authorizeExpansion = undefined;
     }
     chunks.push(result.value);
   }
@@ -734,7 +756,7 @@ async function readBoundedBody(
   // same undefined payload in either case.
   if (allowEmpty && total === 0) return undefined;
   const text = new TextDecoder().decode(body);
-  if (request.headers.get("Content-Type")?.toLowerCase().includes("application/x-www-form-urlencoded")) {
+  if (isForm) {
     return formBody(text);
   }
   try {
@@ -2089,16 +2111,16 @@ async function handleEntriesApi(
   }
 
   if (request.method === "POST" && spec === undefined) {
-    const payload = await readBoundedBody(request);
-    await requirePermissions(
-      request,
-      env,
-      url,
-      ["api:entries:read", "api:entries:create"],
-      payload,
-    );
+    const permissions = ["api:entries:read", "api:entries:create"];
+    const payload = await readBoundedBody(request, false, {
+      maximumBytes: MAX_ENTRIES_JSON_BODY_BYTES,
+      authorize: () => requirePermissions(request, env, url, permissions),
+    });
+    // The first entry may supply the legacy body credential. Resolve it here
+    // so normal credential precedence and removal still apply to the upload.
+    await requirePermissions(request, env, url, permissions, payload);
     const store = env.ENTRY_STORE.getByName(tenant);
-    const entries = parseLegacyEntryPayload(payload);
+    const entries = parseLegacyEntryPayload(payload, env.ENTRIES_MAX_BATCH_SIZE);
     const decision = JSON.parse(await store.putEntriesJson(entries)) as
       | { ok: true; result: { entriesJson: string } }
       | { ok: false; message: string };

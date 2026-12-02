@@ -6,7 +6,8 @@ import {
   normalizeLegacyIdValue,
 } from "./server-query";
 
-const MAX_ENTRY_BATCH_SIZE = 1_000;
+const MAX_CONNECTOR_ENTRY_BATCH_SIZE = 1_000;
+const DEFAULT_ENTRIES_MAX_BATCH_SIZE = 10_000;
 const DEFAULT_ENTRIES_MAX_COUNT = 50_000;
 export const LEGACY_ENTRY_DEFAULT_WINDOW_MS = LEGACY_QUERY_DEFAULT_WINDOW_MS;
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
@@ -241,13 +242,16 @@ function validateEntry(value: unknown): ValidatedEntry {
   };
 }
 
-export function parseEntryPayload(value: unknown): ValidatedEntry[] {
+export function parseEntryPayload(
+  value: unknown,
+  maxBatchSize = MAX_CONNECTOR_ENTRY_BATCH_SIZE,
+): ValidatedEntry[] {
   const values = Array.isArray(value) ? value : [value];
-  if (values.length > MAX_ENTRY_BATCH_SIZE) {
+  if (values.length > maxBatchSize) {
     throw new ApiError(
       413,
       "batch_too_large",
-      `batch must contain at most ${MAX_ENTRY_BATCH_SIZE} entries`,
+      `batch must contain at most ${maxBatchSize} entries`,
     );
   }
   return values.map(validateEntry);
@@ -264,14 +268,18 @@ export function legacyEntryPreview(value: unknown): unknown[] {
   return [];
 }
 
-export function parseLegacyEntryPayload(value: unknown): ValidatedEntry[] {
+export function parseLegacyEntryPayload(
+  value: unknown,
+  configuredMaxBatchSize?: unknown,
+): ValidatedEntry[] {
   // Locked insert_entries accepts a single object only when it owns `date`;
   // an array is passed through by length. Preserve that uploader quirk before
-  // the adapter's explicit storage validation. The HTTP adapter already
-  // bounds the complete request body to 512 KiB. The 1,000-item ceiling is
-  // deliberately above xDrip's 300-item upload queue while preventing an
-  // extreme array of tiny documents from monopolizing one Free-plan request.
-  return parseEntryPayload(legacyEntryPreview(value));
+  // the adapter's explicit storage validation. The HTTP byte limit applies
+  // independently of the configured entry count.
+  return parseEntryPayload(
+    legacyEntryPreview(value),
+    configuredPositiveInteger(configuredMaxBatchSize, DEFAULT_ENTRIES_MAX_BATCH_SIZE),
+  );
 }
 
 const LEGACY_NUMERIC_ENTRY_FIELDS = new Set([
@@ -328,18 +336,18 @@ function uniqueParameter(url: URL, name: string): string | null {
   return values[0] ?? null;
 }
 
+function configuredPositiveInteger(value: unknown, fallback: number): number {
+  const configured = typeof value === "string" || typeof value === "number" ? Number(value) : NaN;
+  return Number.isSafeInteger(configured) && configured > 0 ? configured : fallback;
+}
+
 export function parseHistoryQuery(
   url: URL,
   configuredMaxCount: unknown = DEFAULT_ENTRIES_MAX_COUNT,
 ): HistoryQuery {
   // This testing build accepts larger history exports out of the box. An
   // optional deployment setting can override the cap without truncating requests.
-  const configured = typeof configuredMaxCount === "string" || typeof configuredMaxCount === "number"
-    ? Number(configuredMaxCount)
-    : NaN;
-  const maxCount = Number.isSafeInteger(configured) && configured > 0
-    ? configured
-    : DEFAULT_ENTRIES_MAX_COUNT;
+  const maxCount = configuredPositiveInteger(configuredMaxCount, DEFAULT_ENTRIES_MAX_COUNT);
   const rawCount = uniqueParameter(url, "count") || String(Math.min(10, maxCount));
   const count = Number(rawCount);
   if (!Number.isSafeInteger(count) || count < 1 || count > maxCount) {

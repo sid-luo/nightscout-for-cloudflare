@@ -55,8 +55,8 @@ test("Deploy to Cloudflare template requests one plaintext value and a clean-sou
     "node --test scripts/cloudflare-auto-update.test.mjs",
   );
   assert.equal(packageJson.scripts?.deploy, "wrangler deploy");
-  assert.equal(packageJson.version, "2026.11.29-beta");
-  assert.equal(packageJson.nscfVersion, "20261129-beta");
+  assert.equal(packageJson.version, "2026.12.2-beta");
+  assert.equal(packageJson.nscfVersion, "20261202-beta");
   assert.equal(displayProjectVersion(packageJson), packageJson.nscfVersion);
   assert.equal(
     packageJson.repository?.url,

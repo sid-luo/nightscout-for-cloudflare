@@ -55,6 +55,18 @@ API_SECRET=choose-a-long-unique-password
 部署后先打开 `/profile/`，使用 `API_SECRET` 完成认证并保存 Profile。没有数据源
 时，新实例不会自动产生血糖数据。
 
+## 血糖批量上传
+
+从 `20261202-beta` 起，`POST /api/v1/entries` 和 `POST /api/v2/entries`
+默认每次最多上传 10,000 条。需要调整时，在自己的 NSCF Worker 添加
+**Text** 变量 `ENTRIES_MAX_BATCH_SIZE`，填写正整数（例如 `15000`）后部署。
+未设置或值无效时使用 10,000。
+
+JSON 上传超过 512 KiB 时，必须通过请求体之外的方式提供写入权限，例如
+平时使用的 `api-secret` 请求头。JSON 请求体最大 4 MiB。表单上传的上限
+仍为 512 KiB。遇到 `body_too_large` 时可缩小单次上传批次。
+`ENTRIES_MAX_COUNT` 单独控制历史读取条数。
+
 ## 默认显示与基础行为
 
 | 变量 | 默认值 | 可用值或格式 | 作用 |

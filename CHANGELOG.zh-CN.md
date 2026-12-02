@@ -5,6 +5,12 @@
 这里记录 Nightscout for Cloudflare 自身的更新。Nightscout 上游版本另行标注。
 已有用户请先查看[升级说明](README.zh-CN.md#二升级)。目前仅支持通过快速安装器部署的实例升级。
 
+## 20261202-beta — 血糖批量补传（测试版）
+
+基于 20261129-beta，将 v1 和 v2 Entries 单次上传的默认上限从 1,000 条提高到
+10,000 条。可在实例 Worker 上用 `ENTRIES_MAX_BATCH_SIZE` 调整。凭证通过请求头
+或 URL 参数等方式提供时，JSON 上传最多可达 4 MiB。详见[血糖批量上传配置](docs/CONFIGURATION.zh-CN.md#血糖批量上传)。
+
 ## 20261129-beta — 每分钟血糖更新时的 Profile 编辑器循环（测试版）
 
 修复高频血糖记录占满实时响应后，主页反复提示创建 Profile 的问题。实时响应优先保留最新血糖、当前 Profile 和最近一次零时长 Profile Switch，必要时减少响应中较早的血糖点。历史数据仍完整保存在数据库中。本版基于 20261023-beta，单次 Entries 请求的默认上限为 50,000 条。

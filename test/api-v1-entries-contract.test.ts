@@ -1,5 +1,8 @@
+import { env } from "cloudflare:workers";
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import worker from "../src/index";
+import { parseEntryPayload, parseLegacyEntryPayload } from "../src/model";
 
 const TEST_API_SECRET = "nscf-test-secret-20260717";
 
@@ -51,6 +54,20 @@ async function post(tenantName: string, payload: unknown, path = "/api/v1/entrie
     },
     body: JSON.stringify(payload),
   });
+}
+
+async function postWithMaxBatchSize(
+  tenantName: string,
+  payload: unknown,
+  maximum: string,
+  path = "/api/v1/entries",
+): Promise<Response> {
+  const request = new Request(withTenant(path, tenantName), {
+    method: "POST",
+    headers: { "api-secret": await secretDigest(), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return worker.fetch(request, { ...env, ENTRIES_MAX_BATCH_SIZE: maximum });
 }
 
 describe("API v1/v2 Entries uploader and read contract", () => {
@@ -458,21 +475,6 @@ describe("API v1/v2 Entries uploader and read contract", () => {
     expect(savedRows.map((row) => row.identifier)).toEqual(payload.map((row) => row.identifier));
     expect(savedRows.every((row) => /^[0-9a-f]{24}$/.test(String(row._id)))).toBe(true);
 
-    const tooLarge = await post(
-      tenant("v1-batch-too-large"),
-      Array.from({ length: 1_001 }, (_, index) => entry(
-        `too-large-${index}`,
-        base + index * 5 * 60_000,
-      )),
-    );
-    expect(tooLarge.status).toBe(413);
-    expect(await tooLarge.json()).toEqual({
-      error: {
-        code: "batch_too_large",
-        message: "batch must contain at most 1000 entries",
-      },
-    });
-
     const replayName = tenant("v1-batch-replay");
     const replayDate = Math.floor((Date.now() - 60_000) / 1_000) * 1_000;
     const replay = await post(replayName, [
@@ -507,6 +509,146 @@ describe("API v1/v2 Entries uploader and read contract", () => {
       _id: expect.stringMatching(/^[0-9a-f]{24}$/),
       identifier: "550e8400-e29b-41d4-a716-446655440000",
     }]);
+  });
+
+  it("writes and reads back a 2,900-item Juggluco-shaped recovery batch", async () => {
+    const name = tenant("v1-juggluco-recovery");
+    const first = Math.floor((Date.now() - 31 * 24 * 3_600_000) / 1000) * 1000;
+    const payload = Array.from({ length: 2_900 }, (_, index) => {
+      const date = first + index * 5 * 60_000;
+      return {
+        type: "sgv",
+        device: "Libre3Synthetic",
+        dateString: new Date(date).toISOString().replace("Z", "+00:00"),
+        date,
+        sgv: 120,
+        delta: -1.251,
+        direction: "Flat",
+        noise: 1,
+        filtered: 120_000,
+        unfiltered: 120_000,
+        rssi: 100,
+      };
+    });
+    expect(new TextEncoder().encode(JSON.stringify(payload)).byteLength).toBeGreaterThan(512 * 1024);
+    const saved = await post(name, payload);
+    expect(saved.status).toBe(200);
+    const savedRows = await saved.json<JsonObject[]>();
+    expect(savedRows.map((row) => row.date)).toEqual(payload.map((row) => row.date));
+    expect(new Set(savedRows.map((row) => row._id)).size).toBe(2_900);
+    const response = await SELF.fetch(withTenant(`/api/v1/entries.json?from=${first}&count=2900`, name));
+    expect(response.status).toBe(200);
+    const storedRows = await response.json<JsonObject[]>();
+    expect(storedRows.map((row) => row._id)).toEqual(savedRows.map((row) => row._id).reverse());
+  }, 90_000);
+
+  it("writes exactly 10,000 entries by default and saves nothing on count overflow", async () => {
+    const name = tenant("v1-default-batch-limit");
+    const latest = Math.floor((Date.now() - 60_000) / 1000) * 1000;
+    const payload = Array.from({ length: 10_001 }, (_, index) => ({
+      date: latest - index * 60_000,
+      sgv: 120,
+    }));
+    const tooLarge = await post(name, payload);
+    expect(tooLarge.status).toBe(413);
+    expect(await tooLarge.json()).toEqual({
+      error: { code: "batch_too_large", message: "batch must contain at most 10000 entries" },
+    });
+    const empty = await SELF.fetch(withTenant("/api/v1/entries.json", name));
+    expect(await empty.json()).toEqual([]);
+
+    const saved = await post(name, payload.slice(0, 10_000));
+    expect(saved.status).toBe(200);
+    const savedRows = await saved.json<JsonObject[]>();
+    expect(savedRows.map((row) => row.date)).toEqual(payload.slice(0, 10_000).map((row) => row.date));
+    const earliest = payload[9_999]!.date;
+    const response = await SELF.fetch(withTenant(`/api/v1/entries.json?from=${earliest}&count=10000`, name));
+    expect(response.status).toBe(200);
+    expect((await response.json<JsonObject[]>()).map((row) => row._id))
+      .toEqual(savedRows.map((row) => row._id));
+
+    const overridden = await postWithMaxBatchSize(name, payload, "10001");
+    expect(overridden.status).toBe(200);
+    const overriddenRows = await overridden.json<JsonObject[]>();
+    expect(overriddenRows.map((row) => row.date)).toEqual(payload.map((row) => row.date));
+    expect(overriddenRows[10_000]?._id).toMatch(/^[0-9a-f]{24}$/);
+  }, 90_000);
+
+  it("applies a custom Cloudflare batch size to v1 and v2 without affecting reads", async () => {
+    const name = tenant("v2-custom-batch-limit");
+    const payload = [entry("batch-a", Date.now() - 60_000), entry("batch-b", Date.now() - 30_000)];
+    for (const path of ["/api/v1/entries", "/api/v2/entries.json"]) {
+      const response = await postWithMaxBatchSize(name, payload, "1", path);
+      expect(response.status).toBe(413);
+      expect(await response.json()).toMatchObject({
+        error: { code: "batch_too_large", message: "batch must contain at most 1 entries" },
+      });
+    }
+    const accepted = await postWithMaxBatchSize(name, payload, "2", "/api/v2/entries.json");
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toHaveLength(2);
+    const readPath = withTenant("/api/v1/entries.json?count=50000", name);
+    const result = await worker.fetch(new Request(readPath), { ...env, ENTRIES_MAX_BATCH_SIZE: "1" });
+    expect(result.status).toBe(200);
+    expect(await result.json()).toHaveLength(2);
+  });
+
+  it("accepts a higher configured maximum and falls back safely for invalid values", () => {
+    const item = { date: 1_700_000_000_000, sgv: 120 };
+    const payload = Array(10_001).fill(item);
+    for (const invalid of ["", " ", "0", "-1", "1.5", "Infinity", "NaN", "10x", "9007199254740992"]) {
+      expect(() => parseLegacyEntryPayload(payload, invalid)).toThrow("batch must contain at most 10000 entries");
+    }
+    expect(parseLegacyEntryPayload(payload, "10001")).toHaveLength(10_001);
+    expect(parseLegacyEntryPayload(payload, "9007199254740991")).toHaveLength(10_001);
+    expect(() => parseEntryPayload(Array(1_001).fill(item)))
+      .toThrow("batch must contain at most 1000 entries");
+  });
+
+  it("keeps independent byte ceilings for legacy JSON uploads and other bodies", async () => {
+    const name = tenant("v1-batch-byte-limits");
+    const upload = await post(name, [{ value: "x".repeat(4 * 1024 * 1024) }]);
+    expect(upload.status).toBe(413);
+    expect(await upload.json()).toMatchObject({ error: { code: "body_too_large" } });
+    const preview = await post(name, [{ value: "x".repeat(512 * 1024) }], "/api/v1/entries/preview");
+    expect(preview.status).toBe(413);
+    expect(await preview.json()).toMatchObject({ error: { code: "body_too_large" } });
+    const form = await SELF.fetch(withTenant("/api/v1/entries", name), {
+      method: "POST",
+      headers: {
+        "api-secret": await secretDigest(),
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: `value=${"x".repeat(512 * 1024)}`,
+    });
+    expect(form.status).toBe(413);
+    expect(await form.json()).toMatchObject({ error: { code: "body_too_large" } });
+  });
+
+  it("authenticates expanded JSON before parsing and preserves small body credentials", async () => {
+    const name = tenant("v1-batch-early-auth");
+    const path = withTenant("/api/v1/entries", name);
+    const oversizedInvalidJson = "x".repeat(512 * 1024 + 1);
+    const { byteLength } = new TextEncoder().encode(oversizedInvalidJson);
+    for (const headers of [
+      { "Content-Type": "application/json" },
+      { "Content-Type": "application/json", "Content-Length": String(byteLength) },
+    ]) {
+      const response = await worker.fetch(new Request(path, {
+        method: "POST", headers, body: oversizedInvalidJson,
+      }), env);
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({ status: 401, message: "Unauthorized" });
+    }
+    const bodyOnly = await SELF.fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([{ date: Date.now() - 1_000, sgv: 120, secret: await secretDigest() }]),
+    });
+    expect(bodyOnly.status).toBe(200);
+    const [saved] = await bodyOnly.json<JsonObject[]>();
+    expect(saved?.sgv).toBe(120);
+    expect(saved).not.toHaveProperty("secret");
   });
 
   it("returns a controlled client error when a legal filter shape exceeds SQLite bindings", async () => {

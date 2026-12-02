@@ -6,6 +6,14 @@ This log covers Nightscout for Cloudflare changes. The upstream Nightscout
 version is tracked separately. Existing users should follow the
 [upgrade instructions](README.md#2-upgrading). Upgrades currently support only instances deployed with the quick installer.
 
+## 20261202-beta — Larger glucose upload batches (testing)
+
+Builds on 20261129-beta and raises the default limit for a single v1 or v2
+Entries upload from 1,000 to 10,000 records. Set `ENTRIES_MAX_BATCH_SIZE` on the
+instance Worker to override the limit. The upload route accepts up to 4 MiB of
+JSON with authorization supplied outside the body. See [glucose upload
+configuration](docs/CONFIGURATION.md#glucose-upload-batches).
+
 ## 20261129-beta — Profile Editor loop with one-minute glucose readings (testing)
 
 Fixed a dashboard loop that prompted users to create a Profile when frequent glucose readings filled the realtime response. The response keeps the newest glucose reading, current Profile and latest zero-duration Profile Switch, dropping older points from the response only when necessary. The full history stays in the database. This beta builds on 20261023-beta and keeps its default limit of 50,000 Entries per request.

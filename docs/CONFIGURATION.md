@@ -61,6 +61,19 @@ After deployment, open `/profile/`, authenticate with `API_SECRET`, and save a
 Profile. A new instance does not create glucose data by itself when no data
 source is connected.
 
+## Glucose upload batches
+
+Starting with `20261202-beta`, `POST /api/v1/entries` and `POST /api/v2/entries`
+accept up to 10,000 records per upload by default. To change the limit,
+add `ENTRIES_MAX_BATCH_SIZE` as a **Text** variable on your NSCF Worker. Enter a
+positive integer such as `15000` and deploy. A missing or invalid value uses
+10,000.
+
+JSON uploads over 512 KiB require write authorization outside the body, such as
+the usual `api-secret` request header, and can be at most 4 MiB. Form uploads
+keep the 512 KiB limit. Use a smaller batch if the server reports
+`body_too_large`. `ENTRIES_MAX_COUNT` independently controls history reads.
+
 ## Default display and basic behavior
 
 | Variable | Default | Accepted value or format | Purpose |

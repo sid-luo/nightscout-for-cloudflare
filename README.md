@@ -18,9 +18,9 @@ without renting a separate server or MongoDB service.
 It is an independent, unofficial port, not an official Nightscout release.
 Actual costs depend on your Cloudflare plan and usage.
 
-Nightscout for Cloudflare version: **20261129-beta**
+Nightscout for Cloudflare version: **20261202-beta**
 
-This branch contains **20261129-beta**, a test build for people whose Nightscout site keeps prompting them to create a Profile when glucose readings arrive every minute.
+This branch contains **20261202-beta**, a test build for larger glucose uploads through the v1 and v2 Entries APIs.
 
 Upstream Nightscout version: **15.0.8**
 
@@ -41,11 +41,13 @@ Nightscout is a great project. As a long-time user, I hope more people can deplo
 - Preview and clean up glucose, treatment and device-status records, and manage Profiles in Admin Tools.
 - Enable data sources and Webhooks as needed. Newly added integrations are disabled by default; real third-party compatibility is still being validated.
 
-## What is new in 20261129-beta
+## What is new in 20261202-beta
+
+- v1 and v2 glucose uploads accept up to 10,000 entries per request by default. Set the optional Cloudflare Text variable `ENTRIES_MAX_BATCH_SIZE` to change the limit. See [glucose upload configuration](docs/CONFIGURATION.md#glucose-upload-batches).
 
 - Fixed a loop that sent the dashboard back to the Profile Editor when glucose readings arrived every minute. The chart now keeps room for the current Profile and the latest zero-duration Profile Switch. The full glucose history stays in the database.
 
-- Allow up to 50,000 Entries per request by default for apps that fetch larger histories.
+- Allow up to 50,000 Entries per read request by default for apps that fetch larger histories.
 
 This version also includes the improvements from 20261022-beta:
 
@@ -84,7 +86,7 @@ Nightscout. It keeps the upstream Nightscout version and the port version
 separate:
 
 - Nightscout upstream version: **15.0.8**
-- Nightscout for Cloudflare version: **20261129-beta**
+- Nightscout for Cloudflare version: **20261202-beta**
 
 The upstream Admin Tools still provide their corresponding functions, but this
 port stores records in SQLite Durable Objects instead of MongoDB. Some visible
