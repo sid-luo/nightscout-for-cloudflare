@@ -242,25 +242,30 @@ function validateEntry(value: unknown): ValidatedEntry {
   };
 }
 
-export function parseEntryPayload(
-  value: unknown,
-  maxBatchSize = MAX_CONNECTOR_ENTRY_BATCH_SIZE,
-): ValidatedEntry[] {
-  const values = Array.isArray(value) ? value : [value];
-  if (values.length > maxBatchSize) {
+function checkEntryBatchSize(size: number, maximum: number): void {
+  if (size > maximum) {
     throw new ApiError(
       413,
       "batch_too_large",
-      `batch must contain at most ${maxBatchSize} entries`,
+      `batch must contain at most ${maximum} entries`,
     );
   }
+}
+
+export function parseEntryPayload(value: unknown): ValidatedEntry[] {
+  const values = Array.isArray(value) ? value : [value];
+  checkEntryBatchSize(values.length, MAX_CONNECTOR_ENTRY_BATCH_SIZE);
   return values.map(validateEntry);
+}
+
+function sanitizeLegacyEntry(value: unknown): unknown {
+  return isRecord(value) ? sanitizeStoredDocument(value) : value;
 }
 
 export function legacyEntryPreview(value: unknown): unknown[] {
   const sanitized = Array.isArray(value)
-    ? value.map((item) => isRecord(item) ? sanitizeStoredDocument(item) : item)
-    : isRecord(value) ? sanitizeStoredDocument(value) : value;
+    ? value.map(sanitizeLegacyEntry)
+    : sanitizeLegacyEntry(value);
   if (Array.isArray(sanitized)) return sanitized;
   if (isRecord(sanitized) && Object.prototype.hasOwnProperty.call(sanitized, "date")) {
     return [sanitized];
@@ -272,14 +277,13 @@ export function parseLegacyEntryPayload(
   value: unknown,
   configuredMaxBatchSize?: unknown,
 ): ValidatedEntry[] {
-  // Locked insert_entries accepts a single object only when it owns `date`;
-  // an array is passed through by length. Preserve that uploader quirk before
-  // the adapter's explicit storage validation. The HTTP byte limit applies
-  // independently of the configured entry count.
-  return parseEntryPayload(
-    legacyEntryPreview(value),
-    configuredPositiveInteger(configuredMaxBatchSize, DEFAULT_ENTRIES_MAX_BATCH_SIZE),
-  );
+  if (Array.isArray(value)) {
+    const maximum = configuredPositiveInteger(configuredMaxBatchSize, DEFAULT_ENTRIES_MAX_BATCH_SIZE);
+    checkEntryBatchSize(value.length, maximum);
+    return value.map((entry) => validateEntry(sanitizeLegacyEntry(entry)));
+  }
+  // A single object requires its own date field, matching the legacy uploader.
+  return legacyEntryPreview(value).map(validateEntry);
 }
 
 const LEGACY_NUMERIC_ENTRY_FIELDS = new Set([

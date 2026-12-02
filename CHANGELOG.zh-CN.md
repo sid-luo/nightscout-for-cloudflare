@@ -8,8 +8,9 @@
 ## 20261202-beta — 血糖批量补传（测试版）
 
 基于 20261129-beta，将 v1 和 v2 Entries 单次上传的默认上限从 1,000 条提高到
-10,000 条。可在实例 Worker 上用 `ENTRIES_MAX_BATCH_SIZE` 调整。凭证通过请求头
-或 URL 参数等方式提供时，JSON 上传最多可达 4 MiB。详见[血糖批量上传配置](docs/CONFIGURATION.zh-CN.md#血糖批量上传)。
+10,000 条。可在实例 Worker 上用 `ENTRIES_MAX_BATCH_SIZE` 调整。取消这两个
+上传接口的 NSCF 请求体字节上限，JSON 和表单仍受 Cloudflare 请求及运行时限制。
+详见[血糖批量上传配置](docs/CONFIGURATION.zh-CN.md#血糖批量上传)。
 
 ## 20261129-beta — 每分钟血糖更新时的 Profile 编辑器循环（测试版）
 

@@ -62,10 +62,9 @@ API_SECRET=choose-a-long-unique-password
 **Text** 变量 `ENTRIES_MAX_BATCH_SIZE`，填写正整数（例如 `15000`）后部署。
 未设置或值无效时使用 10,000。
 
-JSON 上传超过 512 KiB 时，必须通过请求体之外的方式提供写入权限，例如
-平时使用的 `api-secret` 请求头。JSON 请求体最大 4 MiB。表单上传的上限
-仍为 512 KiB。遇到 `body_too_large` 时可缩小单次上传批次。
-`ENTRIES_MAX_COUNT` 单独控制历史读取条数。
+这两个上传接口的 JSON 和表单请求体大小按 Cloudflare 的请求和运行时限制处理。
+Entries 写入权限和表单参数数量限制仍适用。`ENTRIES_MAX_COUNT` 单独控制
+历史读取条数。
 
 ## 默认显示与基础行为
 

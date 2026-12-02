@@ -605,50 +605,86 @@ describe("API v1/v2 Entries uploader and read contract", () => {
       .toThrow("batch must contain at most 1000 entries");
   });
 
-  it("keeps independent byte ceilings for legacy JSON uploads and other bodies", async () => {
-    const name = tenant("v1-batch-byte-limits");
-    const upload = await post(name, [{ value: "x".repeat(4 * 1024 * 1024) }]);
-    expect(upload.status).toBe(413);
-    expect(await upload.json()).toMatchObject({ error: { code: "body_too_large" } });
-    const preview = await post(name, [{ value: "x".repeat(512 * 1024) }], "/api/v1/entries/preview");
-    expect(preview.status).toBe(413);
-    expect(await preview.json()).toMatchObject({ error: { code: "body_too_large" } });
-    const form = await SELF.fetch(withTenant("/api/v1/entries", name), {
-      method: "POST",
-      headers: {
-        "api-secret": await secretDigest(),
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: `value=${"x".repeat(512 * 1024)}`,
-    });
-    expect(form.status).toBe(413);
-    expect(await form.json()).toMatchObject({ error: { code: "body_too_large" } });
-  });
+  it("writes and reads back JSON above 4 MiB only when authorized", async () => {
+    const name = tenant("v1-large-json-batch");
+    const first = Math.floor((Date.now() - 2 * 86_400_000) / 1_000) * 1_000;
+    const notes = "synthetic note ".repeat(145);
+    const payload = Array.from({ length: 2_000 }, (_, index) =>
+      entry(`large-entry-${index}`, first + index * 60_000, { notes }));
+    const body = JSON.stringify(payload);
+    expect(new TextEncoder().encode(body).byteLength).toBeGreaterThan(4 * 1024 * 1024);
 
-  it("authenticates expanded JSON before parsing and preserves small body credentials", async () => {
-    const name = tenant("v1-batch-early-auth");
-    const path = withTenant("/api/v1/entries", name);
-    const oversizedInvalidJson = "x".repeat(512 * 1024 + 1);
-    const { byteLength } = new TextEncoder().encode(oversizedInvalidJson);
-    for (const headers of [
-      { "Content-Type": "application/json" },
-      { "Content-Type": "application/json", "Content-Length": String(byteLength) },
-    ]) {
-      const response = await worker.fetch(new Request(path, {
-        method: "POST", headers, body: oversizedInvalidJson,
-      }), env);
-      expect(response.status).toBe(401);
-      expect(await response.json()).toMatchObject({ status: 401, message: "Unauthorized" });
-    }
-    const bodyOnly = await SELF.fetch(path, {
+    const denied = await SELF.fetch(withTenant("/api/v1/entries", name), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify([{ date: Date.now() - 1_000, sgv: 120, secret: await secretDigest() }]),
+      body,
     });
-    expect(bodyOnly.status).toBe(200);
-    const [saved] = await bodyOnly.json<JsonObject[]>();
-    expect(saved?.sgv).toBe(120);
-    expect(saved).not.toHaveProperty("secret");
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toMatchObject({ status: 401, message: "Unauthorized" });
+    const path = withTenant(`/api/v1/entries.json?from=${first}&count=2000`, name);
+    expect(await (await SELF.fetch(path)).json()).toEqual([]);
+
+    const saved = await post(name, payload);
+    expect(saved.status).toBe(200);
+    const savedRows = await saved.json<JsonObject[]>();
+    expect(savedRows).toHaveLength(payload.length);
+    const stored = await SELF.fetch(path);
+    expect(stored.status).toBe(200);
+    const storedRows = (await stored.json<JsonObject[]>()).reverse();
+    expect(storedRows.map(({ _id, identifier, date, sgv, notes }) => ({ _id, identifier, date, sgv, notes })))
+      .toEqual(payload.map(({ identifier, date, sgv, notes }, index) =>
+        ({ _id: savedRows[index]?._id, identifier, date, sgv, notes })));
+  }, 90_000);
+
+  it("keeps the existing byte ceiling for Entries preview and unrelated APIs", async () => {
+    const name = tenant("v1-batch-byte-limits");
+    for (const path of ["/api/v1/entries/preview", "/api/v1/activity"]) {
+      const response = await post(name, [{ value: "x".repeat(512 * 1024) }], path);
+      expect(response.status).toBe(413);
+      expect(await response.json()).toMatchObject({
+        error: { code: "body_too_large", message: "request body exceeds 512 KiB" },
+      });
+    }
+  });
+
+  it("preserves legacy body credentials for large JSON and form uploads", async () => {
+    const name = tenant("v2-large-legacy-body-auth");
+    const path = withTenant("/api/v2/entries.json", name);
+    const date = Date.now() - 120_000;
+    const secret = await secretDigest();
+    const jsonNotes = "synthetic ".repeat(53_000);
+    const formNotes = "ü".repeat(90_000);
+    const cases = [
+      {
+        contentType: "application/json",
+        body: JSON.stringify([{ date, sgv: 120, notes: jsonNotes, secret }]),
+        expected: { date, notes: jsonNotes },
+      },
+      {
+        contentType: "application/x-www-form-urlencoded",
+        body: new URLSearchParams({
+          date: String(date + 60_000), sgv: "120", notes: formNotes, secret,
+        }).toString(),
+        expected: { date: date + 60_000, notes: formNotes },
+      },
+    ];
+    for (const { contentType, body, expected } of cases) {
+      expect(new TextEncoder().encode(body).byteLength).toBeGreaterThan(512 * 1024);
+      const response = await SELF.fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": contentType },
+        body,
+      });
+      expect(response.status).toBe(200);
+      const [saved] = await response.json<JsonObject[]>();
+      expect(saved).toMatchObject(expected);
+      expect(saved).not.toHaveProperty("secret");
+      const read = await SELF.fetch(withTenant(`/api/v2/entries/${saved?._id}.json`, name));
+      expect(read.status).toBe(200);
+      const [stored] = await read.json<JsonObject[]>();
+      expect(stored).toMatchObject(expected);
+      expect(stored).not.toHaveProperty("secret");
+    }
   });
 
   it("returns a controlled client error when a legal filter shape exceeds SQLite bindings", async () => {

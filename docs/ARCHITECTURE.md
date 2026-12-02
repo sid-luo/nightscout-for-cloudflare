@@ -932,9 +932,9 @@ being silently ignored. A `dateString` scan or other unindexed candidate set
 that would cross 10,000 rows fails closed with HTTP 413; synchronous delete and
 per-document revision cleanup are capped at 128. The v1 and v2 Entries POST
 routes default to 10,000 records per upload, with an optional
-`ENTRIES_MAX_BATCH_SIZE` override. JSON uploads have a separate 4 MiB body
-limit and require authorization outside the body above 512 KiB. Form uploads
-and the Entries preview keep their 512 KiB limit.
+`ENTRIES_MAX_BATCH_SIZE` override. JSON and form uploads on these routes use
+Cloudflare's request and runtime limits for body size. The Entries preview
+keeps its 512 KiB limit.
 
 Treatments and device status now share an internal SQLite repository and DO RPC
 boundary for:
@@ -1536,7 +1536,9 @@ object as well as every out-of-scope product binding.
 
 ## Runtime and safety boundaries
 
-- Maximum request body: 512 KiB; maximum POST batch: 100 records.
+- The v1/v2 Entries POST upload routes enforce the configured record limit
+  and use Cloudflare's limits for body size. The shared bounded-body reader
+  used for preview and other routes caps request bodies at 512 KiB.
 - EIO4 polling/direct-WebSocket payload controls: 1,000,000-byte advertised
   polling maximum, 128 queued packets and 256 persisted sessions per tenant.
 - `/alarm` silence state is bounded to 256 distinct group names, each at most

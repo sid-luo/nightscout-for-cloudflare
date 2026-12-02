@@ -10,9 +10,9 @@ version is tracked separately. Existing users should follow the
 
 Builds on 20261129-beta and raises the default limit for a single v1 or v2
 Entries upload from 1,000 to 10,000 records. Set `ENTRIES_MAX_BATCH_SIZE` on the
-instance Worker to override the limit. The upload route accepts up to 4 MiB of
-JSON with authorization supplied outside the body. See [glucose upload
-configuration](docs/CONFIGURATION.md#glucose-upload-batches).
+instance Worker to override the limit. Removes the NSCF request-body byte
+ceiling for JSON and form uploads on these routes. Cloudflare's request and
+runtime limits apply. See [glucose upload configuration](docs/CONFIGURATION.md#glucose-upload-batches).
 
 ## 20261129-beta — Profile Editor loop with one-minute glucose readings (testing)
 
