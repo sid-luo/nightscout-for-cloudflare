@@ -28,6 +28,7 @@ function seed(sql: SqlStorage, body: string): void {
 function oracle(sql: SqlStorage, query: DocumentQuery, category?: string): JsonDocument[] {
   return sql.exec<{ id: string; body: string }>(`SELECT id,body FROM documents
     WHERE collection = 'treatments' AND collection IN ('treatments','devicestatus') AND json_valid(body)
+      AND CASE WHEN is_valid IS NULL THEN json_type(body,'$.isValid') IS NOT 'false' ELSE is_valid != 0 END
       ${category === undefined ? "" : `AND ${CATEGORY}`}
     ORDER BY json_extract(body, '$.created_at') DESC,id ASC LIMIT ? OFFSET ?`,
   ...(category === undefined ? [] : [category, category]), query.limit ?? 1, query.skip ?? 0)

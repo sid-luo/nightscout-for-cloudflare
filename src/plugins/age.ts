@@ -311,9 +311,7 @@ export function calculateInsulinAgeProperty(
   let sendNotification = false;
   const age = Number(result.age);
 
-  // Preserve v15.0.7 exactly: the urgent comparison reads the calculated
-  // object rather than prefs.urgent, so its undefined value never matches.
-  if (age >= Number(result.urgent)) {
+  if (age >= Number(prefs.urgent)) {
     sendNotification = age === prefs.urgent;
     message = translate("Insulin reservoir change overdue!");
     sound = "persistent";
@@ -667,11 +665,10 @@ export function calculateAgeNotificationEvaluation(
 
   if (options.iage !== undefined && options.iage.enableAlerts) {
     const property = calculateInsulinAgeProperty(treatments, now, options.iage);
-    // Preserve v15.0.7's urgent-comparison bug: IAGE can schedule only its
-    // information and warning transitions because result.urgent is undefined.
     collect(property, [
       numericPreference(options.iage.info, 44),
       numericPreference(options.iage.warn, 48),
+      numericPreference(options.iage.urgent, 72),
     ], insulinAgeNotification(property));
   }
 

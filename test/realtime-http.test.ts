@@ -768,7 +768,7 @@ describe("Engine.IO 3/4 polling HTTP adapter", () => {
         dbstats: {},
         status: {
           status: "ok",
-          version: "15.0.8",
+          version: "15.0.9",
           versionNum: 150007,
         },
       }],

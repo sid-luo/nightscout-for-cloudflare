@@ -92,12 +92,12 @@ describe("optional legacy Entries maximum count", () => {
 
   it("still rejects invalid request counts and reports the configured boundary", async () => {
     const name = tenant();
-    for (const count of ["0", "-1", "1.5", "Infinity", "NaN", "50001", "9007199254740992"]) {
-      await expectCountError(await request(name, `/api/v1/entries.json?count=${count}`, "50000"), 50000);
+    await expectCountError(await request(name, "/api/v1/entries.json?count=50001", "50000"), 50000);
+    for (const count of ["-1", "1.5", "Infinity", "NaN", "9007199254740992", "1&count=2"]) {
+      const response = await request(name, `/api/v1/entries.json?count=${count}`, "50000");
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ status: 400, message: "Bad count" });
     }
-    const repeated = await request(name, "/api/v1/entries.json?count=1&count=2", "50000");
-    expect(repeated.status).toBe(400);
-    expect(await repeated.json()).toEqual({ error: { code: "invalid_query", message: "count must not be repeated" } });
   });
 
   it("allows deployment values above 50000 without imposing another business ceiling", async () => {

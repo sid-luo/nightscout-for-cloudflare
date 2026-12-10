@@ -44,11 +44,13 @@ describe("treatment ISO date lower-bound budget", () => {
         const order = customSort ? "json_extract(body, '$.marker') ASC, id ASC" : "json_extract(body, '$.created_at') DESC, id ASC";
         const baseline = exec<{ id: string; body: string }>(`SELECT id, body FROM documents
           WHERE collection = 'treatments' AND collection IN ('treatments', 'devicestatus') AND json_valid(body)
+            AND CASE WHEN is_valid IS NULL THEN json_type(body,'$.isValid') IS NOT 'false' ELSE is_valid != 0 END
             AND ${datePredicate} ${category ? `AND ${categoryPredicate}` : ""}
           ORDER BY ${order} LIMIT ?`, lower, lower, query.limit!);
         const expected = baseline.toArray().map(row => ({ ...JSON.parse(row.body), _id: row.id }));
         const necessary = exec<{ id: string; body: string }>(`SELECT id, body FROM documents
           WHERE collection = 'treatments' AND collection IN ('treatments', 'devicestatus') AND json_valid(body)
+            AND CASE WHEN is_valid IS NULL THEN json_type(body,'$.isValid') IS NOT 'false' ELSE is_valid != 0 END
             AND ${datePredicate} ${category ? `AND ${categoryPredicate}` : ""}
             AND json_extract(body, '$.created_at') >= ?
           ORDER BY ${order} LIMIT ?`, lower, lower, lower, query.limit!);

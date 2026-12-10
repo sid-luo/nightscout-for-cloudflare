@@ -141,14 +141,14 @@ describe("official Nightscout UI assets", () => {
       `src="/platform/socket-tenant-adapter.js?${tenantAdapterHash.slice(0, 12)}"`,
     );
     expect(html).toContain(
-      `navigator.serviceWorker.register('/sw.js?v15.0.8-92d0834219aa-${transportCachebuster}-${appCachebuster}'`,
+      `navigator.serviceWorker.register('/sw.js?v15.0.9-c6a0d8ed6563-${transportCachebuster}-${appCachebuster}'`,
     );
 
     const serviceWorker = await SELF.fetch("https://example.test/sw.js");
     expect(serviceWorker.status).toBe(200);
     const serviceWorkerSource = await serviceWorker.text();
     expect(serviceWorkerSource).toContain(
-      `var CACHE = 'v15.0.8-92d0834219aa-${transportCachebuster}-${appCachebuster}'`,
+      `var CACHE = 'v15.0.9-c6a0d8ed6563-${transportCachebuster}-${appCachebuster}'`,
     );
     expect(serviceWorkerSource).toContain(`'/bundle/js/bundle.app.js?${appCachebuster}'`);
     expect(serviceWorkerSource).not.toContain("'/socket.io/socket.io.js'");
@@ -281,13 +281,13 @@ describe("Nightscout compatibility API", () => {
     const status = await response.json<Record<string, unknown>>();
     expect(status).toMatchObject({
       name: "Nightscout",
-      version: "15.0.8",
+      version: "15.0.9",
       runtimeState: "loaded",
       apiEnabled: true,
       careportalEnabled: true,
     });
     expect(status).not.toHaveProperty("nscf");
-    expect(status.version).toBe("15.0.8");
+    expect(status.version).toBe("15.0.9");
 
     const auth = await SELF.fetch("https://example.test/api/v1/verifyauth");
     expect(await auth.json()).toEqual({
@@ -353,7 +353,7 @@ describe("Nightscout compatibility API", () => {
     const statusScript = await SELF.fetch("https://example.test/api/v1/status.js");
     expect(statusScript.status).toBe(200);
     expect(statusScript.headers.get("Content-Type")).toMatch(/application\/javascript/);
-    expect(await statusScript.text()).toContain('"version":"15.0.8"');
+    expect(await statusScript.text()).toContain('"version":"15.0.9"');
 
     const properties = await (
       await SELF.fetch(`https://example.test/api/v2/properties?tenant=${name}`)
@@ -492,7 +492,7 @@ describe("Nightscout compatibility API", () => {
     expect(await removed.json()).toEqual({ acknowledged: true, deletedCount: 1 });
   });
 
-  it("keeps v1 and ddata treatment bodies legacy-shaped and permits legacy read-only writes", async () => {
+  it("omits tombstones from v1 and ddata while keeping explicit v1 tombstone reads and edits", async () => {
     const name = tenant("legacy-treatment-shape");
     const createdDate = new Date(Date.now() - 60_000);
     createdDate.setMilliseconds(0);
@@ -512,38 +512,22 @@ describe("Nightscout compatibility API", () => {
       isValid: false,
       isReadOnly: true,
     });
-    expect(created).not.toHaveProperty("srvCreated");
-    expect(created).not.toHaveProperty("srvModified");
-
-    const listedResponse = await SELF.fetch(
-      `https://example.test/api/v1/treatments.json?tenant=${name}`,
-    );
-    expect(listedResponse.status).toBe(200);
-    const listed = await listedResponse.json<Array<Record<string, unknown>>>();
-    expect(listed).toMatchObject([{
-      _id: created?._id,
-      isValid: false,
-      carbs: null,
-      insulin: null,
+    expect(created?.srvCreated).toEqual(expect.any(Number));
+    expect(created?.srvModified).toBe(created?.srvCreated);
+    const path = `https://example.test/api/v1/treatments.json?tenant=${name}`;
+    expect(await (await SELF.fetch(path)).json()).toEqual([]);
+    const requested = `${path}&find[isValid]=false`;
+    const visible = await SELF.fetch(requested);
+    expect(await visible.json()).toMatchObject([{
+      _id: created?._id, isValid: false, carbs: null, insulin: null,
+      srvCreated: created?.srvCreated, srvModified: created?.srvModified,
     }]);
-    expect(listed[0]).not.toHaveProperty("srvCreated");
-    expect(listed[0]).not.toHaveProperty("srvModified");
-    expect(listedResponse.headers.get("Last-Modified")).toBe(createdDate.toUTCString());
-
-    const conditional = await SELF.fetch(
-      `https://example.test/api/v1/treatments.json?tenant=${name}`,
-      { headers: { "If-Modified-Since": createdDate.toUTCString() } },
-    );
-    expect(conditional.status).toBe(304);
-
-    const ddata = await (
-      await SELF.fetch(`https://example.test/api/v2/ddata/at?tenant=${name}`)
-    ).json<Record<string, any>>();
-    expect(ddata.treatments).toMatchObject([{ _id: created?._id, isValid: false }]);
-    expect(ddata.treatments[0]).not.toHaveProperty("srvCreated");
-    expect(ddata.treatments[0]).not.toHaveProperty("srvModified");
-    expect(ddata.treatments[0]).not.toHaveProperty("carbs");
-    expect(ddata.treatments[0]).not.toHaveProperty("insulin");
+    expect(visible.headers.get("Last-Modified")).toBe(createdDate.toUTCString());
+    expect((await SELF.fetch(requested, {
+      headers: { "If-Modified-Since": createdDate.toUTCString() },
+    })).status).toBe(304);
+    const ddata = await (await SELF.fetch(`https://example.test/api/v2/ddata/at?tenant=${name}`)).json<{ treatments: unknown[] }>();
+    expect(ddata.treatments).toEqual([]);
 
     const updatedResponse = await writeApi(name, "PUT", "/api/v1/treatments/", {
       ...created,
@@ -571,10 +555,9 @@ describe("Nightscout compatibility API", () => {
     ).json()).toEqual([]);
   });
 
-  it("keeps late v1 uploads virtual while syncing their API3 fallback timestamps", async () => {
+  it("timestamps late v1 uploads on the server so API3 can sync them after its last cursor", async () => {
     const name = tenant("legacy-api3-time-boundary");
     const createdAt = "2001-02-03T04:05:06.000Z";
-    const createdAtMillis = Date.parse(createdAt);
     const uploadStarted = Date.now();
     const response = await writeApi(name, "POST", "/api/v1/treatments/", {
       eventType: "Note",
@@ -584,8 +567,9 @@ describe("Nightscout compatibility API", () => {
     expect(response.status).toBe(200);
     const [legacy] = await response.json<Array<Record<string, unknown>>>();
     const legacyId = String(legacy?._id);
-    expect(legacy).not.toHaveProperty("srvCreated");
-    expect(legacy).not.toHaveProperty("srvModified");
+    const uploadedAt = Number(legacy?.srvModified);
+    expect(uploadedAt).toBeGreaterThanOrEqual(uploadStarted);
+    expect(legacy?.srvCreated).toBe(uploadedAt);
 
     const stub = env.ENTRY_STORE.getByName(name);
     const readJson = await stub.findTreatmentById(legacyId);
@@ -594,8 +578,8 @@ describe("Nightscout compatibility API", () => {
     expect(read).toMatchObject({
       identifier: legacyId,
       created_at: createdAt,
-      srvCreated: createdAtMillis,
-      srvModified: createdAtMillis,
+      srvCreated: uploadedAt,
+      srvModified: uploadedAt,
     });
     expect(read).not.toHaveProperty("_id");
 
@@ -606,8 +590,8 @@ describe("Nightscout compatibility API", () => {
     expect(search).toHaveLength(1);
     expect(search[0]).toMatchObject({
       identifier: legacyId,
-      srvCreated: createdAtMillis,
-      srvModified: createdAtMillis,
+      srvCreated: uploadedAt,
+      srvModified: uploadedAt,
     });
     expect(search[0]).not.toHaveProperty("_id");
 
@@ -616,26 +600,26 @@ describe("Nightscout compatibility API", () => {
         filters: [{ field, operator: "gte", value: uploadStarted }],
         limit: 10,
       }))) as unknown[];
-      expect(recent, field).toEqual([]);
+      expect(recent, field).toMatchObject([{ identifier: legacyId }]);
     }
     expect(JSON.parse(
       await stub.treatmentHistory(JSON.stringify({ since: 0 })),
     )).toMatchObject([{
       identifier: legacyId,
-      srvCreated: createdAtMillis,
-      srvModified: createdAtMillis,
+      srvCreated: uploadedAt,
+      srvModified: uploadedAt,
     }]);
-    expect(await stub.treatmentsLastModified()).toBe(createdAtMillis);
+    expect(await stub.treatmentsLastModified()).toBe(uploadedAt);
 
     await runInDurableObject(stub, async (_instance: EntryStore, state) => {
       expect(state.storage.sql.exec<{ srv_created: number | null; srv_modified: number | null }>(
         `SELECT srv_created, srv_modified FROM documents
          WHERE collection = 'treatments' AND id = ?`,
         legacyId,
-      ).one()).toEqual({ srv_created: null, srv_modified: null });
+      ).one()).toEqual({ srv_created: uploadedAt, srv_modified: uploadedAt });
       expect(state.storage.sql.exec<{ count: number }>(
         "SELECT COUNT(*) AS count FROM collection_clocks WHERE collection = 'treatments'",
-      ).one().count).toBe(0);
+      ).one().count).toBe(1);
     });
 
     const api3CreatedAt = new Date().toISOString();
@@ -677,7 +661,7 @@ describe("Nightscout compatibility API", () => {
     expect(history).toHaveLength(2);
     expect(history[0]).toMatchObject({
       identifier: legacyId,
-      srvModified: createdAtMillis,
+      srvModified: uploadedAt,
     });
     expect(history[1]).toMatchObject({
       identifier: "api3-syncable",
@@ -689,27 +673,27 @@ describe("Nightscout compatibility API", () => {
       identifier: "api3-syncable",
       eventType: "Note",
       created_at: api3CreatedAt,
-      notes: "v1 replacement removes persisted srv fields",
+      notes: "v1 replacement advances the server clock",
     });
     expect(legacyOverwrite.status).toBe(200);
     const [overwritten] = await legacyOverwrite.json<Array<Record<string, unknown>>>();
-    expect(overwritten).not.toHaveProperty("srvCreated");
-    expect(overwritten).not.toHaveProperty("srvModified");
+    expect(overwritten?.srvCreated).toBe(first.srvModified);
+    expect(Number(overwritten?.srvModified)).toBeGreaterThan(patched.srvModified);
     expect(JSON.parse(
       await resumed.treatmentHistory(JSON.stringify({ since: 0 })),
     )).toMatchObject([
       {
         identifier: legacyId,
-        srvModified: createdAtMillis,
+        srvModified: uploadedAt,
       },
       {
         identifier: "api3-syncable",
-        srvModified: Date.parse(api3CreatedAt),
+        srvModified: overwritten?.srvModified,
       },
     ]);
   });
 
-  it("supports v1 UUID retransmission plus identifier and fallback PUT identities", async () => {
+  it("supports v1 UUID retransmissions and keeps same-time PUTs with different amounts distinct", async () => {
     const name = tenant("legacy-treatment-uuid");
     const createdAt = new Date(Date.now() - 90_000).toISOString();
     const uuid = crypto.randomUUID();
@@ -812,10 +796,10 @@ describe("Nightscout compatibility API", () => {
       created_at: fallbackCreatedAt,
       carbs: 11,
     });
-    expect(await fallbackPut.json()).toMatchObject({
-      _id: fallbackFirst?._id,
-      carbs: 11,
-    });
+    expect(fallbackPut.status).toBe(200);
+    const secondDose = await fallbackPut.json<Record<string, unknown>>();
+    expect(secondDose.carbs).toBe(11);
+    expect(secondDose._id).not.toBe(fallbackFirst?._id);
 
     const removed = await writeApi(name, "DELETE", `/api/v1/treatments/${uuid}`);
     expect(removed.status).toBe(200);
@@ -1049,7 +1033,7 @@ describe("Nightscout compatibility API", () => {
     expect(await response.json()).toMatchObject({
       status: 200,
       result: {
-        version: "15.0.8",
+        version: "15.0.9",
         apiVersion: "3.0.5",
         srvDate: expect.any(Number),
         storage: {
@@ -1196,7 +1180,7 @@ describe("Nightscout compatibility API", () => {
     expect(await status.json()).toMatchObject({
       status: 200,
       result: {
-        version: "15.0.8",
+        version: "15.0.9",
         apiVersion: "3.0.5",
         srvDate: expect.any(Number),
         apiPermissions: {

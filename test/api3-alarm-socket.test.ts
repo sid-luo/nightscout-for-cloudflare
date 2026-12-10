@@ -352,9 +352,90 @@ describe("API3 /alarm Socket.IO namespace", () => {
     expect(await queuedFrames(beforeConnect, later.sid)).toBe(0);
   });
 
+  it("rechecks native and web alarm recipients and protects retro reads on a denied site", async () => {
+    const name = tenant("alarm-denied");
+    const writer = await issueSubject(name, [], ["api:treatments:create,update,delete"]);
+    const reader = await issueSubject(name, ["readable"]);
+    const acknowledger = await issueSubject(name, [], ["notifications:*:ack"]);
+    const stub = store(name);
+    const changeDefault = (role: string) => runInDurableObject(stub, (instance) => {
+      (instance as unknown as { env: { AUTH_DEFAULT_ROLES: string } }).env.AUTH_DEFAULT_ROLES = role;
+    });
+    await changeDefault("denied");
+    try {
+      const socket = await openAlarmPolling(name);
+      const notification = JSON.stringify({ level: 1, title: "Synthetic alarm" });
+      expect(await stub.publishAlarmNotification(notification)).toBe(0);
+      expect(await queuedFrames(name, socket.sid)).toBe(0);
+      await socket.send({ type: "connect", namespace: "/" });
+      await socket.poll();
+      await socket.send({ type: "event", namespace: "/", id: 1, data: ["loadRetro", {}] });
+      expect(await socket.poll()).toEqual([{
+        type: "ack", namespace: "/", id: 1, data: [{ result: "Not permitted" }],
+      }]);
+
+      await socket.send({ type: "event", namespace: "/", id: 4, data: ["authorize", { token: writer.jwt }] });
+      expect(await socket.poll()).toMatchObject([
+        { data: ["connected"] },
+        { type: "ack", data: [{ read: false, write_treatment: true }] },
+      ]);
+      const date = new Date().toISOString();
+      expect((await adminWrite(name, "/api/v1/treatments.json", {
+        eventType: "Note", created_at: date, notes: "original synthetic note",
+      })).status).toBe(200);
+      await socket.send({
+        type: "event", namespace: "/", id: 5,
+        data: ["dbAdd", { collection: "treatments", data: { eventType: "Note", created_at: date } }],
+      });
+      expect(await socket.poll()).toEqual([{
+        type: "ack", namespace: "/", id: 5,
+        data: [[{ eventType: "Note", created_at: date, _id: expect.any(String) }]],
+      }]);
+      await socket.send({ type: "event", namespace: "/", id: 6, data: ["loadRetro", {}] });
+      expect(await socket.poll()).toEqual([{
+        type: "ack", namespace: "/", id: 6, data: [{ result: "Not permitted" }],
+      }]);
+
+      await subscribe(socket, 2, { accessToken: reader.accessToken });
+      expect(await stub.publishAlarmNotification(notification)).toBe(1);
+      expect(await socket.poll()).toMatchObject([{ data: ["alarm", { title: "Synthetic alarm" }] }]);
+      await socket.send({ type: "event", namespace: "/alarm", data: ["ack", 1, "read-only", 60000] });
+      expect(await queuedFrames(name, socket.sid)).toBe(0);
+      await subscribe(socket, 3, { jwtToken: acknowledger.jwt });
+      expect(await stub.publishAlarmNotification(notification)).toBe(0);
+      await socket.send({ type: "event", namespace: "/alarm", data: ["ack", 1, "ack-only", 60000] });
+      expect(await queuedFrames(name, socket.sid)).toBe(0);
+      await runInDurableObject(stub, (_instance, state) => {
+        expect(state.storage.sql.exec<{ alarm_group: string }>(
+          "SELECT alarm_group FROM realtime_alarm_silences ORDER BY alarm_group",
+        ).toArray()).toEqual([{ alarm_group: "ack-only" }]);
+      });
+    } finally {
+      await changeDefault("readable");
+    }
+  });
+
+  it("requires legacy alarm connections to reauthenticate after upgrade", async () => {
+    const name = tenant("alarm-upgrade");
+    const stub = store(name);
+    const socket = await openAlarmPolling(name);
+    expect(await stub.publishAlarmNotification(JSON.stringify({ level: 1 }))).toBe(1);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM _sql_schema_migrations WHERE id IN (35, ?)", ENTRY_STORE_ACTIVATION_SEAL);
+      state.storage.sql.exec("INSERT OR IGNORE INTO _sql_schema_migrations(id) VALUES(34)");
+    });
+    await evictDurableObject(stub);
+    expect(await queuedFrames(name, socket.sid)).toBe(0);
+    expect((await SELF.fetch(pollingEndpoint(name, socket.sid))).status).toBe(400);
+    const fresh = await openAlarmPolling(name);
+    await evictDurableObject(stub);
+    expect(await stub.publishAlarmNotification(JSON.stringify({ level: 1 }))).toBe(1);
+    expect(await fresh.poll()).toMatchObject([{ data: ["alarm", { level: 1 }] }]);
+  });
+
   it("enforces ACK authority, broadcasts exact clear payloads, and persists silence", async () => {
     const name = tenant("alarm-ack");
-    const native = await issueSubject(name, ["denied"]);
+    const native = await issueSubject(name, [], ["notifications:*:ack"]);
     const authorized = await openAlarmPolling(name);
     const readOnly = await openAlarmPolling(name);
     const connectedOnly = await openAlarmPolling(name);
@@ -560,7 +641,7 @@ describe("API3 /alarm Socket.IO namespace", () => {
 
   it("delivers notifications and ACK clears to a hibernatable WebSocket after eviction", async () => {
     const name = tenant("alarm-websocket");
-    const native = await issueSubject(name, []);
+    const native = await issueSubject(name, [], ["notifications:*:ack"]);
     const inbox = await openAlarmWebSocket(name);
     inbox.socket.send(websocketClientFrame({
       type: "event",

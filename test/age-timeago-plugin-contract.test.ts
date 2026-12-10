@@ -102,6 +102,23 @@ describe("locked Nightscout insulinage.test.js", () => {
   });
 });
 
+describe("v15.0.9 insulin reservoir urgent threshold", () => {
+  it("schedules the urgent transition once the warning window has passed", () => {
+    const changed = [{ eventType: "Insulin Change", mills: hours(71) }];
+    const options = { iage: { enableAlerts: true } };
+    const deadline = now + nightscoutTimes.hour().msecs;
+    expect(calculateAgeNotificationEvaluation(changed, now, 60_000, options)).toEqual({
+      notifications: [], nextDueAt: deadline,
+    });
+    const evaluate = (at: number) => calculateAgeNotificationEvaluation(changed, at, 60_000, options);
+    expect(evaluate(deadline).notifications).toMatchObject([{
+      level: URGENT, message: "Insulin reservoir change overdue!", pushoverSound: "persistent",
+    }]);
+    expect(evaluate(deadline + 20 * 60_000).notifications).toHaveLength(1);
+    expect(evaluate(deadline + 21 * 60_000)).toEqual({ notifications: [], nextDueAt: null });
+  });
+});
+
 describe("locked Nightscout batteryage.js source contract", () => {
   it("selects the latest current pump-battery change and formats days and notes", () => {
     const property = calculateBatteryAgeProperty([
@@ -284,7 +301,7 @@ describe("Durable Object age-notification deadlines", () => {
     expect(evaluation.notifications.map((request) => request.level)).toEqual([
       URGENT,
       URGENT,
-      WARN,
+      URGENT,
       URGENT,
     ]);
     expect(evaluation.nextDueAt).toBe(now + 60_000);

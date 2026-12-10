@@ -23,7 +23,7 @@ async function jsonFiles(directory, relative = "") {
 
 test("all locked Nightscout translations are valid and deployed byte-for-byte", async () => {
   const files = await jsonFiles(upstream);
-  assert.equal(files.length, 33);
+  assert.equal(files.length, 34);
   const deployedFiles = await jsonFiles(deployed);
   assert.deepEqual(deployedFiles, [...files, "sl_SL.json"].sort());
   for (const file of files) {

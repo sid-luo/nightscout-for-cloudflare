@@ -6,6 +6,10 @@ This log covers Nightscout for Cloudflare changes. The upstream Nightscout
 version is tracked separately. Existing users should follow the
 [upgrade instructions](README.md#2-upgrading). Upgrades currently support only instances deployed with the quick installer.
 
+## 20261211-beta — Nightscout 15.0.9 (local beta)
+
+Uses the official 15.0.9 source and browser bundle on top of the four post-December 2 fixes. Updates legacy query bounds, cross-version treatment sync, tombstone visibility and realtime alarm authorization. The [upstream contract inventory](docs/UPSTREAM_TEST_MANIFEST.md) records verified coverage. A first upload of 10,000 new glucose readings still exceeds the Free daily SQLite write allowance.
+
 ## 20261202-beta — Larger glucose upload batches (testing)
 
 Builds on 20261129-beta and raises the default limit for a single v1 or v2

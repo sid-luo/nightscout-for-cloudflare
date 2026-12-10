@@ -512,8 +512,8 @@ describe("API3 /storage Socket.IO namespace", () => {
         doc: {
           identifier: legacyIdentifier,
           notes: "v1 broadcasts an API3-shaped storage event",
-          srvCreated: Date.parse("2026-07-19T06:30:00.000Z"),
-          srvModified: Date.parse("2026-07-19T06:30:00.000Z"),
+          srvCreated: legacyStored?.srvCreated,
+          srvModified: legacyStored?.srvModified,
         },
       }],
     });

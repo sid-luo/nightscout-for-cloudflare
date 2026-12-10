@@ -186,13 +186,8 @@ function parseLimit(url: URL, configuredMaxLimit: unknown = API3_MAX_LIMIT): num
   if (value === undefined || Array.isArray(value)) {
     throw new Api3InputError(400, API3_MESSAGES.badLimit);
   }
-  const numeric = Number(value);
-  if (!Number.isNaN(numeric) && numeric > 0 && numeric <= maxLimit) {
-    const parsed = Number.parseInt(value, 10);
-    // Mongo treats a parsed zero as unlimited. Resolve it to this deployment's
-    // cap before querying, so page reads and continuation markers agree.
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : maxLimit;
-  }
+  const numeric = /^\s*\d+\s*$/.test(value) ? Number(value) : NaN;
+  if (Number.isSafeInteger(numeric) && numeric > 0 && numeric <= maxLimit) return numeric;
   throw new Api3InputError(400, API3_MESSAGES.badLimit);
 }
 

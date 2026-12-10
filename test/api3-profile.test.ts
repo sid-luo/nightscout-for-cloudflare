@@ -179,6 +179,25 @@ async function result<T = unknown>(response: Response): Promise<T> {
 }
 
 describe("API v3 Profile vertical slice", () => {
+  it("keeps deleted profiles out of legacy current and lists while allowing explicit history queries", async () => {
+    const name = tenant("legacy-profile-tombstones");
+    for (const [i, isValid] of [[1, true], [2, false]] as const) {
+      const response = await adminWrite(name, "/api/v1/profile", {
+        _id: i.toString(16).padStart(24, "0"), startDate: new Date(1700000000000 + i).toISOString(),
+        defaultProfile: `P${i}`, store: { [`P${i}`]: {} }, isValid,
+      });
+      expect(response.status).toBe(200);
+    }
+    for (const path of ["/api/v1/profile", "/api/v2/profiles"]) {
+      const rows = await (await SELF.fetch(withTenant(path, name))).json<JsonObject[]>();
+      expect(rows.map(row => row.defaultProfile)).toEqual(["P1"]);
+    }
+    const current = await (await SELF.fetch(withTenant("/api/v1/profile/current", name))).json<JsonObject>();
+    expect(current.defaultProfile).toBe("P1");
+    const deleted = await (await SELF.fetch(withTenant("/api/v1/profiles?find[isValid]=false", name))).json<JsonObject[]>();
+    expect(deleted.map(row => row.defaultProfile)).toEqual(["P2"]);
+  });
+
   it("matches exactly the eight generic Profile routes and applies dynamic permissions", async () => {
     const routeCases = [
       ["GET", "/api/v3/profile", "collection"],

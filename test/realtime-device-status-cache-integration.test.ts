@@ -4,6 +4,35 @@ import { describe, expect, it } from "vitest";
 import type { EntryStore } from "../src/entry-store";
 
 describe("incremental device status loader", () => {
+  it("filters older null-validity metadata from default reads, snapshots and alert inputs", async () => {
+    const stub = env.ENTRY_STORE.getByName(`ds-old-validity-${crypto.randomUUID()}`);
+    const now = Date.now();
+    await runInDurableObject(stub, async (instance: EntryStore, state) => {
+      for (const deleted of [true, false]) {
+        const at = now - (deleted ? 100 : 200);
+        const id = deleted ? "000000000000000000000010" : "000000000000000000000020";
+        for (const collection of ["entries", "devicestatus"]) {
+          const body = { _id: id, date: at, created_at: new Date(at).toISOString(), type: "sgv", sgv: deleted ? 50 : 110,
+            device: id, uploaderBattery: deleted ? 5 : 80, ...(deleted ? { isValid: false } : {}) };
+          state.storage.sql.exec(`INSERT INTO documents(collection,id,sort_time,created_at,updated_at,body)
+            VALUES (?,?,?,?,?,?)`, collection, id, at, at, at, JSON.stringify(body));
+        }
+      }
+      const legacy = (query: string) => instance.getLegacyDeviceStatusQueryJson(query).then(JSON.parse);
+      expect(await legacy("?count=1")).toMatchObject([{ uploaderBattery: 80 }]);
+      expect(await legacy("?find[isValid]=false&count=1")).toMatchObject([{ uploaderBattery: 5 }]);
+      expect(await instance.getSgvEntries(1)).toMatchObject([{ sgv: 110 }]);
+      const internal = instance as unknown as {
+        realtimeSnapshot(at: number): { sgvs: unknown[]; devicestatus: unknown[] };
+        automaticNotificationData(at: number, runtime: object): { devicestatus: unknown[] };
+      };
+      const snapshot = internal.realtimeSnapshot(now);
+      expect(snapshot.sgvs).toHaveLength(1);
+      expect(snapshot.devicestatus).toHaveLength(1);
+      expect(internal.automaticNotificationData(now, { upbat: true }).devicestatus).toHaveLength(1);
+    });
+  });
+
   it("matches fresh raw and root snapshots across mutations and a failed transaction", async () => {
     const stub = env.ENTRY_STORE.getByName(`ds-cache-${crypto.randomUUID()}`);
     const now = Date.now();
@@ -47,8 +76,16 @@ describe("incremental device status loader", () => {
       }
       verify();
       expect(internal.realtimeSnapshot(now, false, "ddata").devicestatus).toHaveLength(2);
-      expect((await instance.api3DeleteDocument("devicestatus", "recent", true, null)).deleted).toBe(true);
+      expect(JSON.parse(await instance.getLegacyDeviceStatusQueryJson("?find[device]=synthetic-phone&count=10"))).toHaveLength(3);
+      expect((await instance.api3DeleteDocument("devicestatus", "recent", false, null)).deleted).toBe(true);
       verify();
+      for (const search of ["?count=10", "?find[device]=synthetic-phone&count=10", "?sort[date]=-1&count=10"]) {
+        const rows = JSON.parse(await instance.getLegacyDeviceStatusQueryJson(search)) as { identifier: string }[];
+        expect(rows.map(row => row.identifier).sort()).toEqual(["future", "history"]);
+      }
+      expect(JSON.parse(await instance.getLegacyDeviceStatusQueryJson("?find[isValid]=false"))).toMatchObject([
+        { identifier: "recent", isValid: false },
+      ]);
       const replacement = JSON.parse(await instance.api3ReplaceDocument("devicestatus", "future",
         JSON.stringify(document("future", now + 300_000, 50)), JSON.stringify(options)));
       expect(replacement).toMatchObject({ ok: true });

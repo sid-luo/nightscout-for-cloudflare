@@ -50,9 +50,15 @@ describe("mixed CGM endurance read budget", () => {
       internal.legacyDeviceStatusCandidates.clear(); internal.boundedTreatmentQueries.clear();
       for (const cache of Object.values(internal.realtimeAuxiliaryQueries)) cache.clear();
       const realtimeClock = vi.spyOn(internal.realtime, "now").mockImplementation(() => now);
+      const rpcCalls = new Map<string, number>();
       const appEnv = { ASSETS: env.ASSETS, ENTRY_STORE: { getByName: () => new Proxy(instance, {
         get(target, key) { const value = Reflect.get(target, key, target);
-          return typeof value === "function" ? value.bind(target) : value; },
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            const name = String(key);
+            rpcCalls.set(name, (rpcCalls.get(name) ?? 0) + 1);
+            return Reflect.apply(value, target, args);
+          }; },
       }) }, API_SECRET: "synthetic-endurance-secret", AUTH_DEFAULT_ROLES: "readable", AUTH_FAIL_DELAY: "0" } as unknown as Parameters<typeof worker.fetch>[1];
       const exec = state.storage.sql.exec.bind(state.storage.sql);
       const cursors: { sql: string; cursor: SqlStorageCursor<Record<string, SqlStorageValue>> }[] = [];
@@ -115,7 +121,7 @@ describe("mixed CGM endurance read budget", () => {
         { collection: "entries", count: 5000 + MINUTES / 5 },
         { collection: "treatments", count: 5000 + MINUTES / 10 },
       ]);
-      return { requests, minutes: MINUTES, readers: 4, statusUploads: MINUTES, glucoseUploads: MINUTES / 5, treatmentUploads: MINUTES / 10,
+      return { readerRpc: Object.fromEntries(rpcCalls), requests, minutes: MINUTES, readers: 4, statusUploads: MINUTES, glucoseUploads: MINUTES / 5, treatmentUploads: MINUTES / 10,
         reads: phases.reduce((sum, phase) => sum + phase.reads, 0),
         writes: phases.reduce((sum, phase) => sum + phase.writes, 0),
         maxMinuteReads: Math.max(...phases.map(phase => phase.reads)),
@@ -131,141 +137,145 @@ describe("mixed CGM endurance read budget", () => {
     expect(report.requests).toBe(MINUTES * 20);
     expect(report.reads).toBeLessThan(4_000_000);
     expect(report.writes).toBeLessThan(100_000);
-    expect(report).toMatchInlineSnapshot(`
+    const { readerRpc, ...comparable } = report;
+    const totalReaderRpc = Object.values(readerRpc).reduce((sum, calls) => sum + calls, 0);
+    expect(totalReaderRpc).toBeGreaterThanOrEqual(report.requests);
+    expect(totalReaderRpc).toBeLessThan(100_000);
+    expect(comparable).toMatchInlineSnapshot(`
       {
         "glucoseUploads": 288,
         "hours": [
           {
             "hour": 0,
-            "reads": 33547,
-            "writes": 1237,
+            "reads": 33557,
+            "writes": 1244,
           },
           {
             "hour": 1,
-            "reads": 31332,
-            "writes": 1254,
+            "reads": 31344,
+            "writes": 1260,
           },
           {
             "hour": 2,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 3,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 4,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 5,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 6,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 7,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 8,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 9,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 10,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 11,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 12,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 13,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 14,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 15,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 16,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 17,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 18,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 19,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 20,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 21,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 22,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
           {
             "hour": 23,
-            "reads": 31333,
-            "writes": 1253,
+            "reads": 31345,
+            "writes": 1259,
           },
         ],
         "lateHourSql": [
           {
             "calls": 6,
             "reads": 18006,
-            "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+            "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
           },
           {
             "calls": 240,
             "reads": 2640,
-            "sql": "SELECT * FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 1000",
+            "sql": "SELECT * FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 1000",
           },
           {
             "calls": 1278,
@@ -296,11 +306,11 @@ describe("mixed CGM endurance read budget", () => {
         "maxMinuteReads": 5578,
         "minutes": 1440,
         "readers": 4,
-        "reads": 754205,
+        "reads": 754491,
         "requests": 28800,
         "statusUploads": 1440,
         "treatmentUploads": 144,
-        "writes": 30057,
+        "writes": 30202,
       }
     `);
   // This instruments 28,800 HTTP requests and every SQL cursor over a full

@@ -85,6 +85,7 @@ export class BoundedWindowQueryCache<Row extends BoundedWindowRow> {
       && !Number.isNaN(lower) && !Number.isNaN(upper) && lower <= upper;
     let rows: PackedSqlRow<Row>[] = [];
     let sharedBytes = 0;
+    let compress = false;
     let reserved = 0;
     let cursor: Iterator<Row> | undefined;
     let done = false;
@@ -105,7 +106,24 @@ export class BoundedWindowQueryCache<Row extends BoundedWindowRow> {
         try {
           const next = cursor.next();
           if (next.done) { done = true; break; }
-          const packed = Number.isFinite(next.value.sort_time) ? packSqlRow(next.value) : null;
+          let packed = Number.isFinite(next.value.sort_time) ? packSqlRow(next.value, compress) : null;
+          // Small windows can keep their exact strings and avoid inflating each
+          // row on every poll. If raw rows hit a memory bound, reconsider the
+          // buffered prefix once, then continue with the existing lossless codec.
+          const available = Math.min(this.maxEntryBytes, this.maxBytes - this.bytes - this.bufferBytes + reserved);
+          let compacted: PackedSqlRow<Row>[] | undefined;
+          if (!compress && packed !== null && bytes + packed.bytes > available) {
+            compress = true;
+            compacted = rows.map(raw => {
+              const smaller = packSqlRow(raw.row);
+              if (smaller?.compressedBody === undefined) return raw;
+              bytes += smaller.bytes - raw.bytes;
+              sharedBytes = PACKED_SQL_ROW_SHARED_BYTES;
+              return smaller;
+            });
+            bytes += sharedBytes;
+            packed = packSqlRow(next.value);
+          }
           const rowBytes = packed?.bytes ?? null;
           const newSharedBytes = packed?.compressedBody !== undefined && sharedBytes === 0
             ? PACKED_SQL_ROW_SHARED_BYTES : 0;
@@ -118,6 +136,7 @@ export class BoundedWindowQueryCache<Row extends BoundedWindowRow> {
           bytes += rowBytes + newSharedBytes;
           sharedBytes += newSharedBytes;
           reserved = bytes;
+          if (compacted !== undefined) rows = compacted;
           rows.push(packed!);
         } catch (error) {
           // Read-ahead must not expose a tail failure to a consumer whose

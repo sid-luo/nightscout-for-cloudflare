@@ -112,6 +112,7 @@ async function insertRawTreatment(
     };
     const result = writer.realtimeRootWrite({
       event: "dbAdd",
+      readAllowed: true,
       collection: "treatments",
       data: document,
       receivedAt: Date.now(),
@@ -604,5 +605,39 @@ describe("complete locked client identity matrix", () => {
     })));
     expect((await response.json<JsonObject[]>())).toHaveLength(2);
     expect(await readTreatments(name)).toHaveLength(2);
+  });
+});
+
+describe("15.0.9 treatment synchronization", () => {
+  it("keeps same-time doses separate, deduplicates retries and serves explicit tombstone reads", async () => {
+    const name = tenant("treatment-sync");
+    const created_at = currentCreatedAt();
+    const base = { created_at, eventType: "Meal Bolus", insulin: 1 };
+    async function upload(fields: JsonObject = {}) {
+      const response = await writeTreatment(name, { ...base, ...fields });
+      expect(response.status).toBe(200);
+      return (await response.json<JsonObject[]>())[0]!;
+    }
+    const first = await upload({ srvCreated: 4, srvModified: 8 });
+    expect(first.srvCreated).toBe(first.srvModified);
+    expect(Number(first.srvModified)).toBeGreaterThan(Date.parse(created_at));
+    const same = await upload({ notes: "same treatment" });
+    expect(same).toMatchObject({ _id: first._id, srvCreated: first.srvCreated });
+    expect(Number(same.srvModified)).toBeGreaterThan(Number(first.srvModified));
+    expect(await upload({ insulin: 2 })).not.toMatchObject({ _id: first._id });
+    for (const field of ["syncIdentifier", "id", "uuid", "NSCLIENT_ID"]) {
+      const identified = await upload({ [field]: "a" });
+      expect(identified._id).not.toBe(first._id);
+      expect((await upload({ [field]: "a", insulin: 3 }))._id).toBe(identified._id);
+      expect((await upload({ [field]: "b" }))._id).not.toBe(identified._id);
+    }
+    const deleted = await upload({ _id: first._id, isValid: false });
+    expect(deleted.srvCreated).toBe(first.srvCreated);
+    expect(await readTreatments(name, `/api/v1/treatments?find[_id]=${first._id}`)).toEqual([]);
+    expect(await readTreatments(name, "/api/v1/treatments?find[isValid]=false")).toEqual([
+      expect.objectContaining({ _id: first._id, isValid: false }),
+    ]);
+    expect((await deleteTreatment(name, String(first._id))).status).toBe(200);
+    expect(await readTreatments(name, "/api/v1/treatments?find[isValid]=false")).toEqual([]);
   });
 });

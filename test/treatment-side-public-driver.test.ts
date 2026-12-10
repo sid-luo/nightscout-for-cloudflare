@@ -257,7 +257,7 @@ describe("optional treatment side progress is driven only by bounded public read
       (instance as unknown as Internal).completeStorageInitialization();
       expect(entryStoreSchemaIsActivationReady(sql)).toBe(true);
       expect(sql.exec<{ id: number }>("SELECT id FROM _sql_schema_migrations WHERE id >= 30 ORDER BY id")
-        .toArray().map(row => row.id)).toEqual([30, 31, 33, ENTRY_STORE_ACTIVATION_SEAL]);
+        .toArray().map(row => row.id)).toEqual([30, 31, 33, 35, ENTRY_STORE_ACTIVATION_SEAL]);
       expect(sql.exec("PRAGMA index_info(documents_treatments_created_at)").toArray()).toEqual([]);
       expect(sql.exec("PRAGMA index_info(documents_treatments_event_type_created_at)").toArray()).toEqual([]);
       expect(readState(sql)).toEqual({ cursor: null, complete: false, lastRunAt: null, budgetDay: null, budgetRows: 0 });

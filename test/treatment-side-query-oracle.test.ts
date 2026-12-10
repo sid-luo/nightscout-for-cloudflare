@@ -27,7 +27,10 @@ function finiteTimestamp(value: JsonValue | undefined): number | null {
 /** Full original query: never use side keys, candidate truncation, or a JS sort. */
 function original(sql: SqlStorage, audit: Audit): JsonDocument[] {
   return sql.exec<{ id: string; body: string }>(`SELECT id,body FROM documents WHERE collection = 'treatments'
-    ${audit.policy === "legacy" ? "AND collection IN ('treatments','devicestatus') AND json_valid(body)" : audit.query.includeDeleted === true ? "" : "AND is_valid != 0"}
+    ${audit.policy === "legacy" ? "AND collection IN ('treatments','devicestatus') AND json_valid(body)" : ""}
+    ${audit.query.includeDeleted === true ? "" : audit.policy === "legacy"
+      ? "AND CASE WHEN is_valid IS NULL THEN json_type(body, '$.isValid') IS NOT 'false' ELSE is_valid != 0 END"
+      : "AND is_valid != 0"}
     ${audit.where === undefined ? "" : `AND ${audit.where}`}
     ORDER BY ${audit.order ?? (audit.policy === "legacy" ? "json_extract(body, '$.created_at') DESC,id ASC" : "sort_time DESC,srv_modified DESC,id ASC")}
     LIMIT ? OFFSET ?`, ...(audit.bindings ?? []), audit.query.limit ?? 1000, audit.query.skip ?? 0)

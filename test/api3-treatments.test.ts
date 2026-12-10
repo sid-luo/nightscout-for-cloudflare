@@ -2199,7 +2199,7 @@ describe("API v3 treatments vertical slice", () => {
     });
   });
 
-  it("preserves legacy materialization, raw srv filters, fallback dedupe, and v1 shape", async () => {
+  it("exposes new v1 writes to raw server-time filters and keeps their id across API3 dedupe", async () => {
     const name = tenant("api3-legacy");
     const jwt = await issueSubject(name, "Legacy bridge", [
       "api:treatments:create",
@@ -2228,8 +2228,8 @@ describe("API v3 treatments vertical slice", () => {
     ));
     expect(api3Legacy).toMatchObject({
       identifier: legacyId,
-      srvCreated: createdAtMillis,
-      srvModified: createdAtMillis,
+      srvCreated: legacy!.srvCreated,
+      srvModified: legacy!.srvModified,
     });
     expect(api3Legacy).not.toHaveProperty("_id");
     const params = new URLSearchParams({
@@ -2239,12 +2239,12 @@ describe("API v3 treatments vertical slice", () => {
       name,
       jwt,
       `/api/v3/treatments?${params.toString()}`,
-    ))).toEqual([]);
+    ))).toEqual([api3Legacy]);
     expect(await result<JsonObject>(await api3Fetch(
       name,
       jwt,
       "/api/v3/lastModified",
-    ))).toMatchObject({ collections: { treatments: createdAtMillis } });
+    ))).toMatchObject({ collections: { treatments: legacy!.srvModified } });
 
     const deduplicated = await api3Fetch(
       name,
@@ -2310,7 +2310,7 @@ describe("API v3 treatments vertical slice", () => {
     });
   });
 
-  it("copies the locked history projection header fallback", async () => {
+  it("preserves the server cursor when projected treatment reads omit srvModified", async () => {
     const name = tenant("api3-history-fields");
     const jwt = await issueSubject(name, "Historian", [
       "api:treatments:create",
@@ -2332,19 +2332,20 @@ describe("API v3 treatments vertical slice", () => {
     expect(fullRead.status).toBe(200);
     const fullLastModified = fullRead.headers.get("Last-Modified");
     expect(fullLastModified).not.toBe(new Date(createdAt).toUTCString());
+    const modified = (await result<JsonObject>(fullRead)).srvModified;
     const projectedRead = await api3Fetch(
       name,
       jwt,
       "/api/v3/treatments/history-fields?fields=identifier",
     );
     expect(await result<JsonObject>(projectedRead)).toEqual({ identifier: "history-fields" });
-    expect(projectedRead.headers.get("Last-Modified")).toBe(new Date(createdAt).toUTCString());
+    expect(projectedRead.headers.get("Last-Modified")).toBe(fullLastModified);
     expect((await api3Fetch(
       name,
       jwt,
       "/api/v3/treatments/history-fields?fields=identifier",
       { headers: { "If-Modified-Since": new Date(createdAt).toUTCString() } },
-    )).status).toBe(304);
+    )).status).toBe(200);
     expect((await api3Fetch(
       name,
       jwt,
@@ -2358,8 +2359,8 @@ describe("API v3 treatments vertical slice", () => {
       "/api/v3/treatments/history/946684800001?fields=identifier",
     );
     expect(await result<JsonObject[]>(projected)).toEqual([{ identifier: "history-fields" }]);
-    expect(projected.headers.get("Last-Modified")).toBe(new Date(createdAt).toUTCString());
-    expect(projected.headers.get("ETag")).toBe(`W/"${Date.parse(createdAt)}"`);
+    expect(projected.headers.get("Last-Modified")).toBe(fullLastModified);
+    expect(projected.headers.get("ETag")).toBe(`W/"${modified}"`);
   });
 
   it("enforces controlled SQLite query limits without broadening the public API", async () => {
@@ -2407,6 +2408,11 @@ describe("API v3 treatments vertical slice", () => {
         jwt,
         `/api/v3/treatments?${paging}`,
       );
+      if (paging.startsWith("limit=")) {
+        expect(response.status, paging).toBe(400);
+        expect(await response.json()).toEqual({ status: 400, message: "Parameter limit out of tolerance" });
+        continue;
+      }
       expect(response.status, paging).toBe(200);
       expect(await result<JsonObject[]>(response)).toEqual([
         expect.objectContaining({ identifier: "regex-source" }),

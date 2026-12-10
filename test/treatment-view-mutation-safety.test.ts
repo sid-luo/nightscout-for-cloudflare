@@ -75,14 +75,18 @@ describe("monotone treatment membership survives real write failure and rollback
       cache.set("api3:before-failed-write", "old exact response");
       cache.set("\0treatment-order:v1:before-failed-write", "[]");
       const repo = internal.documentRepository();
-      sql.exec(`CREATE TRIGGER membership_test_reject BEFORE INSERT ON documents
-        WHEN NEW.collection='treatments' BEGIN SELECT RAISE(ABORT,'synthetic canonical fault'); END`);
+      for (const operation of ["INSERT", "UPDATE"]) {
+        sql.exec(`CREATE TRIGGER membership_test_reject_${operation} BEFORE ${operation} ON documents
+          WHEN NEW.collection='treatments' BEGIN SELECT RAISE(ABORT,'synthetic canonical fault'); END`);
+      }
       try {
         expect(() => replaceMember(repo, 1, ["Added", "LastDuplicate"]))
           .toThrow("synthetic canonical fault");
         expect(() => repo.createTreatment({ _id: id(9), identifier: "failed-create", eventType: "CreatedOnly",
           created_at: new Date(AT).toISOString() })).toThrow("synthetic canonical fault");
-      } finally { sql.exec("DROP TRIGGER membership_test_reject"); }
+      } finally {
+        sql.exec("DROP TRIGGER membership_test_reject_INSERT; DROP TRIGGER membership_test_reject_UPDATE");
+      }
       expect(candidates(sql, cache, "Note")).toEqual([id(1)]);
       expect(candidates(sql, cache, "Added")).toEqual([id(1)]);
       expect(candidates(sql, cache, "CreatedOnly")).toEqual([id(9)]);

@@ -78,6 +78,7 @@ async function insertLegacyCustomId(
     };
     const result = write.realtimeRootWrite({
       event: "dbAdd",
+      readAllowed: true,
       collection: "entries",
       data: document,
       receivedAt: Date.now(),

@@ -43,7 +43,7 @@ function original(sql: SqlStorage, storage: DurableObjectStorage, query: Documen
     : "json_extract(body,'$.created_at') DESC,id ASC"
     : `json_extract(body,'$.rank') ${direction === 'asc' ? 'ASC' : 'DESC'},id ${direction === 'asc' ? 'ASC' : 'DESC'}`;
   const rows = sql.exec<Row>(`SELECT * FROM documents WHERE collection='treatments'
-    ${api3 ? 'AND is_valid!=0' : 'AND json_valid(body)'} AND ${CATEGORY}
+    ${api3 ? 'AND is_valid!=0' : 'AND json_valid(body) AND is_valid!=0'} AND ${CATEGORY}
     ORDER BY ${order} LIMIT ? OFFSET ?`, "Rare", "Rare", query.limit ?? 100, query.skip ?? 0).toArray();
   const renderer = new SqliteDocumentRepository(storage);
   (renderer as unknown as { queryTreatmentRows(): Row[] }).queryTreatmentRows = () => rows;

@@ -18,11 +18,11 @@ without renting a separate server or MongoDB service.
 It is an independent, unofficial port, not an official Nightscout release.
 Actual costs depend on your Cloudflare plan and usage.
 
-Nightscout for Cloudflare version: **20261202-beta**
+Nightscout for Cloudflare version: **20261211-beta**
 
-This branch contains **20261202-beta**, a test build for larger glucose uploads through the v1 and v2 Entries APIs.
+This branch contains **20261211-beta**, a local test build based on Nightscout 15.0.9 and the four quota review passes following the December 2 beta.
 
-Upstream Nightscout version: **15.0.8**
+Upstream Nightscout version: **15.0.9**
 
 ## Video tutorial
 
@@ -41,7 +41,11 @@ Nightscout is a great project. As a long-time user, I hope more people can deplo
 - Preview and clean up glucose, treatment and device-status records, and manage Profiles in Admin Tools.
 - Enable data sources and Webhooks as needed. Newly added integrations are disabled by default; real third-party compatibility is still being validated.
 
-## What is new in 20261202-beta
+## What is new in 20261211-beta
+
+The upstream browser assets and API contract inventory now use the October 2026 Nightscout release. See [upstream compatibility](docs/UPSTREAM_COMPATIBILITY.md) for the scope of this beta.
+
+### Inherited from the December 2 beta
 
 - v1 and v2 glucose uploads accept up to 10,000 entries per request by default. Set the optional Cloudflare Text variable `ENTRIES_MAX_BATCH_SIZE` to change the limit. See [glucose upload configuration](docs/CONFIGURATION.md#glucose-upload-batches).
 
@@ -54,7 +58,7 @@ This version also includes the improvements from 20261022-beta:
 - Reuse device-status queries and alert inputs after Cloudflare objects hibernate, reducing repeated history reads during client polling.
 - Keep results current during uploads, updates and deletions while preserving filtering, sorting, pagination and rollback behavior.
 - Extend optional, default-off diagnostics to cold activation, alarms, real-time connections and background work.
-- Use date-based project versions. The upstream Nightscout version remains **15.0.8**.
+- Use date-based project versions. The upstream Nightscout version at that release was **15.0.8**.
 
 See the [changelog](CHANGELOG.md) for the complete version history, test results and release availability.
 
@@ -85,8 +89,8 @@ Nightscout for Cloudflare is an independent, unofficial Cloudflare port of
 Nightscout. It keeps the upstream Nightscout version and the port version
 separate:
 
-- Nightscout upstream version: **15.0.8**
-- Nightscout for Cloudflare version: **20261202-beta**
+- Nightscout upstream version: **15.0.9**
+- Nightscout for Cloudflare version: **20261211-beta**
 
 The upstream Admin Tools still provide their corresponding functions, but this
 port stores records in SQLite Durable Objects instead of MongoDB. Some visible

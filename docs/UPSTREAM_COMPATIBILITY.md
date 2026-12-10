@@ -1,18 +1,13 @@
 # Upstream compatibility matrix
 
-Last baseline audit: 2026-09-08 (15.0.8 testing branch)
-
-The current beta changes and controlled limits are recorded in
-[the 15.0.8 testing track](testing/NIGHTSCOUT_15_0_8.md). The detailed historical
-15.0.7 acceptance evidence below remains historical; it is not a 15.0.8 live
-deployment claim. Use the regenerated 157-file test manifest for current mappings.
+The local 20261211 beta uses v15.0.9. The [current contract inventory](UPSTREAM_TEST_MANIFEST.md) tracks 253 upstream test files. New files and changed Worker-adapted suites remain open until independently verified against this port.
 
 ## Baseline and completion rule
 
 NSCF is an independent, unofficial Cloudflare port of
 `nightscout/cgm-remote-monitor`. The locked baseline is official Nightscout
-`v15.0.8` at commit
-`92d0834219aa771b5837dbcbf1baeb839a200cf6`; provenance and the release archive
+`v15.0.9` at commit
+`c6a0d8ed65637bc90d3090e6e7a0f752041c57fd`; provenance and the release archive
 SHA-256 are recorded in `upstream/manifest.json`. The files under
 `vendor/nightscout` start from that release snapshot. Explicit local fixes are
 recorded in [the patch queue](../upstream/patches/README.md); the browser

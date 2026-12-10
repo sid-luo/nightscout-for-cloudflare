@@ -73,7 +73,7 @@ describe("query-aware legacy device status consumption", () => {
     expect(new LegacyDeviceStatusQuery("?sort[device]=invalid").requiresFullWindow).toBe(false);
     expect(new LegacyDeviceStatusQuery("?sort[device]=1&sort[device]=invalid").requiresFullWindow).toBe(true);
     expect(new LegacyDeviceStatusQuery("?find[nested.score][$gte]=3&sort[date]=-1&sort[checks.value]=1&sort[device]=invalid")
-      .projectionFields).toEqual(["checks.value", "date", "nested.score"]);
+      .projectionFields).toEqual(["checks.value", "date", "isValid", "nested.score"]);
   });
 
   it("projects exact dotted leaves for cold selection and reusable cache representations", () => {

@@ -9,6 +9,7 @@ interface Internal {
   pluginPropertyContext(now: number): { treatments: unknown[] };
   boundedTreatmentQueries: {
     clear(): void;
+    read(key: string, lower: number, upper: number, load: () => Iterable<Row>, nextFuture: () => number): IterableIterator<Row>;
     entries: Map<string, { bytes: number; rows: Row[]; lower: number; upper: number }>;
     bytes: number;
   };
@@ -19,9 +20,9 @@ interface Internal {
 }
 
 describe("canonical treatment body cache size and repeated read budget", () => {
-  it("compares 1000 compact Notes against 144 actual canonical uploads plus 856 compact Notes", async () => {
+  it("fits compact, mixed and entirely server-stamped Notes in the treatment window cache", async () => {
     const reports = [];
-    for (const canonicalCount of [0, 144]) {
+    for (const canonicalCount of [0, 144, 1000]) {
       const stub = env.ENTRY_STORE.getByName(`treatment-canonical-size-${canonicalCount}-${crypto.randomUUID()}`);
       const report = await runInDurableObject(stub, async (instance: EntryStore, state) => {
         const now = Date.now();
@@ -37,7 +38,8 @@ describe("canonical treatment body cache size and repeated read budget", () => {
           ).one();
           const canonical = JSON.parse(source.body) as Record<string, unknown>;
           let storedBodyBytes = 0;
-          let expectedRowBudget = 0;
+          let rawRowBudget = 0;
+          let packedRowBudget = 0;
           let usesDictionary = false;
           state.storage.transactionSync(() => {
             state.storage.sql.exec("DELETE FROM documents WHERE collection = 'treatments'");
@@ -49,7 +51,8 @@ describe("canonical treatment body cache size and repeated read budget", () => {
                 : { _id: id, created_at: new Date(at).toISOString(), eventType: "Note" };
               const row = { id, body: JSON.stringify(document), sort_time: at };
               const packed = packSqlRow(row)!;
-              expectedRowBudget += packed.bytes;
+              packedRowBudget += packed.bytes;
+              rawRowBudget += packSqlRow(row, false)!.bytes;
               usesDictionary ||= packed.compressedBody !== undefined;
               storedBodyBytes += row.body.length * 2;
               state.storage.sql.exec(`INSERT INTO documents
@@ -57,6 +60,14 @@ describe("canonical treatment body cache size and repeated read budget", () => {
                 VALUES('treatments',?,?,?,?,?)`, id, row.body, at, at, at);
             }
           });
+          // The public response has its own byte/node cutoff. A dense window
+          // may return fewer items even when every one of its 1000 raw SQL
+          // rows is cached. Preserve exactly the uncached reader's output.
+          const bypass = vi.spyOn(cache, "read").mockImplementation((_key, _lower, _upper, load) =>
+            load()[Symbol.iterator]() as IterableIterator<Row>);
+          let expectedTreatments: unknown[];
+          try { expectedTreatments = internal.pluginPropertyContext(now).treatments; }
+          finally { bypass.mockRestore(); }
           // SQL fixture changes intentionally bypass production write hooks.
           cache.clear();
           internal.realtimeEntryQueries.clear();
@@ -66,7 +77,6 @@ describe("canonical treatment body cache size and repeated read budget", () => {
           const execute = state.storage.sql.exec.bind(state.storage.sql);
           const repeats = [];
           let previous: unknown;
-          let expectedKeyBudget = 0;
           for (let repeat = 0; repeat < 3; repeat++) {
             const captured: { sql: string; bindings: SqlStorageValue[];
               cursor: SqlStorageCursor<Record<string, SqlStorageValue>> }[] = [];
@@ -78,17 +88,12 @@ describe("canonical treatment body cache size and repeated read budget", () => {
             let result: { treatments: unknown[] };
             try { result = internal.pluginPropertyContext(now); }
             finally { spy.mockRestore(); }
-            expect(result.treatments).toHaveLength(1000);
+            expect(result.treatments).toEqual(expectedTreatments);
+            if (canonicalCount < 1000) expect(result.treatments).toHaveLength(1000);
             if (repeat > 0) expect(result).toEqual(previous);
             previous = result;
             const treatmentSql = captured.filter(({ sql }) => sql.includes("collection = 'treatments'"));
             const fullWindow = treatmentSql.filter(({ sql }) => sql.includes("LIMIT 1000"));
-            const firstWindow = fullWindow[0];
-            if (firstWindow !== undefined) {
-              expectedKeyBudget = 256 + 2 * JSON.stringify([
-                firstWindow.sql, firstWindow.bindings.slice(0, -2),
-              ]).length;
-            }
             repeats.push({ repeat,
               reads: captured.reduce((sum, { cursor }) => sum + cursor.rowsRead, 0),
               treatmentReads: treatmentSql.reduce((sum, { cursor }) => sum + cursor.rowsRead, 0),
@@ -102,11 +107,15 @@ describe("canonical treatment body cache size and repeated read budget", () => {
               },
             });
           }
+          const fullKey = [...cache.entries.keys()].find(key => key.includes("LIMIT 1000"));
+          if (fullKey === undefined) throw new Error("complete window was not retained");
+          const expectedKeyBudget = 256 + 2 * fullKey.length;
           return { canonicalCount, compactCount: 1000 - canonicalCount,
             canonicalKeys: Object.keys(canonical).sort(), canonicalBody: source.body,
             sourceCanonicalBodyBytes: source.body.length * 2, storedBodyBytes,
-            expectedRowBudget, expectedKeyBudget,
-            expectedFullWindowCacheBytes: expectedRowBudget + expectedKeyBudget + (usesDictionary ? PACKED_SQL_ROW_SHARED_BYTES : 0),
+            rawRowBudget, packedRowBudget, expectedKeyBudget,
+            expectedFullWindowCacheBytes: expectedKeyBudget + (rawRowBudget + expectedKeyBudget <= 512 * 1024
+              ? rawRowBudget : packedRowBudget + (usesDictionary ? PACKED_SQL_ROW_SHARED_BYTES : 0)),
             capBytes: 512 * 1024, repeats };
         } finally { clock.mockRestore(); }
       });
@@ -115,6 +124,10 @@ describe("canonical treatment body cache size and repeated read budget", () => {
     console.info(`TREATMENT_CANONICAL_SIZE_READ_BUDGET=${JSON.stringify(reports)}`);
     for (const report of reports) {
       expect(report.repeats[0]!.fullWindowReads).toBeGreaterThan(0);
+      const full = report.repeats[0]!.cache.entries.find(entry => entry.key.includes("LIMIT 1000"));
+      expect(full?.rows).toBe(1000);
+      expect(full?.bytes).toBe(report.expectedFullWindowCacheBytes);
+      expect(report.rawRowBudget + report.expectedKeyBudget > report.capBytes).toBe(report.canonicalCount === 1000);
       expect(report.repeats[1]!.fullWindowReads, `canonical=${report.canonicalCount}`).toBe(0);
       expect(report.repeats[2]!.fullWindowReads, `canonical=${report.canonicalCount}`).toBe(0);
     }

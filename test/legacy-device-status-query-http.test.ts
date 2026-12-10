@@ -161,7 +161,7 @@ describe("query-aware device status HTTP reads", () => {
         }
         const next = vi.fn(instance.getLegacyDeviceStatusQueryJson.bind(instance));
         const configured = configuration(instance, property => property === "getLegacyDeviceStatusQueryJson" ? next : undefined);
-        expect((await worker.fetch(new Request(`${ORIGIN}/api/v1/devicestatus.json?count=0`), configured)).status).toBe(400);
+        expect((await worker.fetch(new Request(`${ORIGIN}/api/v1/devicestatus.json?count=-1`), configured)).status).toBe(400);
         expect(next).not.toHaveBeenCalled();
         expect((await worker.fetch(new Request(`${ORIGIN}/api/v1/devicestatus.json?count=5`, {
           headers: { "api-secret": "synthetic-invalid" },

@@ -375,6 +375,33 @@ function fallbackKey(
   return JSON.stringify([dateValue, distinguishingValue]);
 }
 
+// Some old snapshots predate the materialized is_valid column. Preserve
+// their visibility without reading JSON on ordinary canonical rows.
+export const LEGACY_VISIBLE_DOCUMENT_SQL = "COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0";
+
+const TREATMENT_CLIENT_IDENTITIES = ["syncIdentifier", "id", "uuid", "NSCLIENT_ID"] as const;
+
+function treatmentFallbackFields(document: JsonDocument, withAmounts: boolean): SqlPredicate {
+  const present = (value: JsonValue | undefined) => value !== undefined && value !== null && value !== "";
+  const identities = TREATMENT_CLIENT_IDENTITIES.filter(field => present(document[field]));
+  const clauses: string[] = [];
+  const bindings: SqlStorageValue[] = [];
+  if (identities.length === 0) {
+    // Missing, JSON null and the empty string are the only empty forms. An
+    // array containing an empty element still belongs to an identified client.
+    for (const field of [...TREATMENT_CLIENT_IDENTITIES, "identifier"]) {
+      clauses.push(`COALESCE(json_extract(body, '$.${field}'), '') = ''`);
+    }
+  }
+  const fields = identities.length > 0 ? identities : withAmounts ? ["carbs", "insulin"] : [];
+  for (const field of fields) {
+    const eq = equalityPredicate(fieldExpression(field, "legacy", TREATMENTS), document[field] ?? null, true);
+    clauses.push(eq.sql);
+    bindings.push(...eq.bindings);
+  }
+  return { sql: clauses.join(" AND "), bindings };
+}
+
 function hasOwn(document: JsonDocument, field: string): boolean {
   return Object.prototype.hasOwnProperty.call(document, field);
 }
@@ -685,6 +712,7 @@ function materializeApi3WithStorageProjection(
   if (fields !== undefined) {
     document = project(document, Array.from(new Set([
       ...fields,
+      ...(collection === TREATMENTS ? ["srvModified"] : []),
       "identifier",
       "srvCreated",
       "created_at",
@@ -1130,10 +1158,16 @@ function entryQueryNeedsScanGuard(query: DocumentQuery): boolean {
   return orderedSorts(query.sort).some((sort) => !indexedFields.has(sort.field));
 }
 
-function appendLegacyUuidAlias(
+function appendLegacyIdAlias(
   clauses: string[], bindings: SqlStorageValue[], filter: DocumentFilter,
   policy: MaterializationPolicy, legacyUuidHandling: boolean,
 ): boolean {
+  if (policy === "legacy" && !filter.literalId && filter.field === "_id" && filter.operator === "eq"
+    && typeof filter.value === "string" && OBJECT_ID.test(filter.value) && filter.value !== filter.value.toLowerCase()) {
+    clauses.push("id IN (?, ?)");
+    bindings.push(filter.value.toLowerCase(), filter.value);
+    return true;
+  }
   if (policy !== "legacy" || !legacyUuidHandling || filter.literalId || filter.field !== "_id" || filter.operator !== "eq"
     || typeof filter.value !== "string" || !UUID.test(filter.value)) return false;
   clauses.push("(identifier = ? OR id = ?)");
@@ -1145,7 +1179,7 @@ function entryScanProbe(query: DocumentQuery, policy: MaterializationPolicy): Sq
   const clauses = ["collection = 'entries'"];
   const bindings: SqlStorageValue[] = [];
   for (const filter of query.filters ?? []) {
-    if (appendLegacyUuidAlias(clauses, bindings, filter, policy, query.legacyUuidHandling !== false)) continue;
+    if (appendLegacyIdAlias(clauses, bindings, filter, policy, query.legacyUuidHandling !== false)) continue;
     if (filter.field === "date" && typeof filter.value === "number") {
       const operators: Partial<Record<FilterOperator, string>> = {
         eq: "=",
@@ -1201,7 +1235,7 @@ function appendFilter(
   legacyUuidHandling = true,
   shortTreatmentArrays = false,
 ): void {
-  if (appendLegacyUuidAlias(clauses, bindings, filter, policy, legacyUuidHandling)) return;
+  if (appendLegacyIdAlias(clauses, bindings, filter, policy, legacyUuidHandling)) return;
   const expression = fieldExpression(filter.field, policy, collection);
   switch (filter.operator) {
     case "eq": {
@@ -2108,6 +2142,10 @@ function treatmentSideDateSql(statement: string): string {
   return statement.replaceAll("json_extract(body, '$.created_at')", "read_date_key");
 }
 
+// One proof per live database. Any SQLite write invalidates it, including writes
+// through older adapters. Neither the query nor the proof enters persistent storage.
+const lastEntryWindowProof = new WeakMap<SqlStorage, { key: string; changes: number; over: boolean }>();
+
 export class SqliteDocumentRepository {
   private treatmentCategoryIndexPresent = false;
   private documentIdentifierIndexPresent = false;
@@ -2225,12 +2263,11 @@ export class SqliteDocumentRepository {
 
   private findByFallbackRow(
     key: string,
-    legacyOnly: boolean,
     collection: Api3CollectionName = TREATMENTS,
   ): DbDocumentV4 | undefined {
     return this.sql.exec<DbDocumentV4>(
       `SELECT * FROM documents
-       WHERE collection = ? AND fallback_key = ? ${legacyOnly ? "AND identifier_present = 0" : ""}
+       WHERE collection = ? AND fallback_key = ? AND identifier_present = 0
        ORDER BY srv_modified DESC, updated_at DESC, id ASC
        LIMIT 1`,
       collection,
@@ -2243,9 +2280,7 @@ export class SqliteDocumentRepository {
     collection: Api3CollectionName = TREATMENTS,
   ): DbDocumentV4 | undefined {
     return this.findByIdentifierRow(identity, collection)
-      ?? (OBJECT_ID.test(identity)
-        ? this.findByIdRow(identity.toLowerCase(), collection)
-        : undefined);
+      ?? this.findByIdRow(websocketStorageId(identity) ?? identity, collection);
   }
 
   private findApi3MutationCandidate(
@@ -2254,12 +2289,9 @@ export class SqliteDocumentRepository {
   ): DbDocumentV4 | undefined {
     const identified = this.findByIdentifierRow(identity, collection);
     if (identified !== undefined) return identified;
-    // Locked identifyingFilter() uses an ObjectId fallback for PUT/PATCH only
-    // when the stored legacy document genuinely has no identifier field. READ
-    // and DELETE use the broader filterForOne() contract represented above.
-    return OBJECT_ID.test(identity)
-      ? this.findLegacyByIdRow(identity.toLowerCase(), collection)
-      : undefined;
+    // identifyingFilter accepts a raw legacy _id of either string form,
+    // provided the record does not already carry an identifier.
+    return this.findLegacyByIdRow(websocketStorageId(identity) ?? identity, collection);
   }
 
   private findApi3CreateCandidate(
@@ -2269,13 +2301,30 @@ export class SqliteDocumentRepository {
     const identifier = requestedIdentifier(document);
     if (identifier !== null) {
       const identified = this.findByIdentifierRow(identifier, collection)
-        ?? (OBJECT_ID.test(identifier)
-          ? this.findLegacyByIdRow(identifier.toLowerCase(), collection)
-          : undefined);
+        ?? this.findLegacyByIdRow(websocketStorageId(identifier) ?? identifier, collection);
       if (identified !== undefined) return identified;
     }
     const key = fallbackKey(document, collection);
-    return key === null ? undefined : this.findByFallbackRow(key, true, collection);
+    if (key === null) return undefined;
+    if (collection !== TREATMENTS) return this.findByFallbackRow(key, collection);
+
+    // A lone v1 treatment retains the upstream time/type adoption contract.
+    // When multiple doses share the instant, adopt only a unique client/amount
+    // match. Cap the entire indexed bucket (including already identified
+    // rows), so a crowded timestamp cannot make one upload scan old history.
+    const fields = treatmentFallbackFields(document, true);
+    const cap = 8;
+    const bucket = this.sql.exec<DbDocumentV4 & { matches_fields: number }>(
+      `SELECT *, CASE WHEN identifier_present = 0 AND ${fields.sql} THEN 1 ELSE 0 END AS matches_fields
+       FROM documents INDEXED BY documents_collection_fallback
+       WHERE collection = ? AND fallback_key = ? LIMIT ?`,
+      ...fields.bindings, TREATMENTS, key, cap + 1,
+    ).toArray();
+    if (bucket.length > cap) return undefined;
+    const legacy = bucket.filter(row => row.identifier_present === 0);
+    if (legacy.length < 2) return legacy[0];
+    const matches = legacy.filter(row => row.matches_fields === 1);
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
   private requestedStorageIdIsOccupied(
@@ -2309,7 +2358,13 @@ export class SqliteDocumentRepository {
     const id = requestedId(document);
     if (id !== null) return this.findByIdRow(id);
     const key = fallbackKey(document);
-    return key === null ? undefined : this.findByFallbackRow(key, false);
+    if (key === null) return undefined;
+    const fields = treatmentFallbackFields(document, true);
+    return this.sql.exec<DbDocumentV4>(
+      `SELECT * FROM documents WHERE collection = ? AND fallback_key = ? AND ${fields.sql}
+       ORDER BY srv_modified DESC, updated_at DESC, id ASC LIMIT 1`,
+      TREATMENTS, key, ...fields.bindings,
+    ).toArray()[0];
   }
 
   private findLegacyEntryBySysTimeType(
@@ -2452,9 +2507,14 @@ export class SqliteDocumentRepository {
     if (!resolveStoredDates) stored.identifier = row.identifier || row.id;
     for (const field of API3_IMMUTABLE_FIELDS) {
       if (field === "identifier" && isDeduplication) continue;
-      if (document[field] !== undefined && document[field] !== stored[field]) {
-        throw new Error(`Field ${field} cannot be modified by the client`);
+      const value = document[field];
+      if (value === undefined || value === stored[field]) continue;
+      if (stored[field] === undefined) {
+        if (field === "app" || field === "device" || (field === "isValid" && value === true)) continue;
+        if (field === "date" && collection !== ENTRIES && collection !== SETTINGS
+          && typeof value === "number" && timestamp(stored.created_at) === value) continue;
       }
+      throw new Error(`Field ${field} cannot be modified by the client`);
     }
   }
 
@@ -2483,12 +2543,10 @@ export class SqliteDocumentRepository {
     if (policy === "legacy" && collection === "profile") validateLegacyProfileStartDate(document);
     const api3Collection = collection as Api3CollectionName;
     const revision = (existing?.revision ?? 0) + 1;
-    const identity = identifierMetadata(document);
-    const identifier = identity.identifier;
     const isValid = document.isValid === false ? 0 : 1;
     const stored = { ...document };
     stored._id = id;
-    const generatedSrvModified = policy === "api3"
+    const generatedSrvModified = policy === "api3" || collection === TREATMENTS
       ? this.nextSrvModified(Date.now(), api3Collection)
       : null;
     if (policy === "api3") {
@@ -2507,6 +2565,21 @@ export class SqliteDocumentRepository {
         stored.srvModified = generatedSrvModified;
       }
     }
+    if (policy === "legacy" && collection === TREATMENTS && generatedSrvModified !== null) {
+      stored.srvModified = generatedSrvModified;
+      if (existing === undefined) {
+        stored.srvCreated = generatedSrvModified;
+      } else {
+        const previous = parseBody(existing.body);
+        if (previous.srvCreated === undefined) delete stored.srvCreated;
+        else stored.srvCreated = previous.srvCreated;
+        if (operation === "replace" && previous.identifier != null && stored.identifier == null) {
+          stored.identifier = previous.identifier;
+        }
+      }
+    }
+    const identity = identifierMetadata(stored);
+    const identifier = identity.identifier;
     if (isValid === 0) stored.isValid = false;
     const srvCreated = finiteInteger(stored.srvCreated);
     const srvModified = finiteInteger(stored.srvModified);
@@ -2518,7 +2591,7 @@ export class SqliteDocumentRepository {
     try {
       const sortTimestamp = sortTime(stored, existing?.sort_time ?? now);
       const key = fallbackKey(stored, collection);
-      if (policy === "legacy" && collection === ENTRIES && existing !== undefined) {
+      if (policy === "legacy" && (collection === ENTRIES || collection === TREATMENTS) && existing !== undefined) {
         // Always persist the new revision, including for exact retries. Check
         // derived metadata individually so replays can also repair older rows.
         const changed = changedAssignments(existing, {
@@ -2662,7 +2735,7 @@ export class SqliteDocumentRepository {
 
   findTreatmentByFallback(createdAt: JsonValue, eventType: JsonValue, includeDeleted = false): JsonDocument | null {
     const key = fallbackKey({ created_at: createdAt, eventType });
-    const row = key === null ? undefined : this.findByFallbackRow(key, true);
+    const row = key === null ? undefined : this.findByFallbackRow(key);
     if (row === undefined || (!includeDeleted && row.is_valid === 0)) return null;
     return materializeApi3(row, TREATMENTS);
   }
@@ -2712,13 +2785,37 @@ export class SqliteDocumentRepository {
     return byDateString ? "documents INDEXED BY documents_entries_date_string_sort" : "documents";
   }
 
+  private completeEntryWindowSource(query: HistoryQuery): SqlPredicate & { table: string } {
+    // Prove the size of an indexed candidate range, before JSON predicates,
+    // tombstones, sparse types or a custom sort can turn LIMIT into a full scan.
+    const ranges = query.filters.filter(filter => ["eq", "gt", "gte", "lt", "lte"].includes(filter.operator));
+    const field = ranges.some(filter => filter.field === "date") ? "date" : "dateString";
+    const filters = ranges.filter(filter => filter.field === field);
+    const index = field === "dateString" && filters.length > 0
+      ? "documents_entries_date_string_sort" : "documents_collection_sort";
+    const table = `documents INDEXED BY ${index}`;
+    const predicate = entryScanProbe({ filters }, "legacy");
+    const key = JSON.stringify([table, predicate.sql, predicate.bindings]);
+    const changes = this.sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n;
+    const previous = lastEntryWindowProof.get(this.sql);
+    const cached = previous?.key === key && previous.changes === changes && Number.isSafeInteger(changes);
+    const over = cached ? previous.over : this.sql.exec(
+      `SELECT 1 FROM ${table} WHERE ${predicate.sql} LIMIT 1 OFFSET 5000`, ...predicate.bindings,
+    ).toArray().length !== 0;
+    if (!cached && key.length <= 4096) lastEntryWindowProof.set(this.sql, { key, changes, over });
+    if (over) throw new DocumentQueryError("QUERY_SCAN_LIMIT",
+      "This Entries date window exceeds the 5000-row search budget. Request a smaller date window or an explicit count.");
+    return { table, ...predicate };
+  }
+
   private queryTreatmentRows(
     query: DocumentQuery,
     policy: MaterializationPolicy,
     collection: Api3CollectionName = TREATMENTS,
     maxLimit = MAX_LIMIT,
+    windowSource?: SqlPredicate & { table: string },
   ): DbDocumentV4[] {
-    let source = collection === ENTRIES ? this.entryQuerySource(query.filters ?? [], policy) : "documents";
+    let source = windowSource?.table ?? (collection === ENTRIES ? this.entryQuerySource(query.filters ?? [], policy) : "documents");
     const identity = (query.filters ?? []).find(filter => filter.field === "_id"
       && filter.operator === "eq" && typeof filter.value === "string")
       ?? (query.filters ?? []).find(filter => filter.field === "identifier"
@@ -2733,6 +2830,10 @@ export class SqliteDocumentRepository {
     // eligibility. Other collections retain the shared bound predicate.
     const clauses = collection === ENTRIES ? ["collection = 'entries'"] : ["collection = ?"];
     const bindings: SqlStorageValue[] = collection === ENTRIES ? [] : [collection];
+    if (windowSource) {
+      clauses.push(windowSource.sql);
+      bindings.push(...windowSource.bindings);
+    }
     if (collection === TREATMENTS && policy === "legacy") {
       // Canonical bodies are serialized JSON. Spell out the existing partial
       // index predicate so latest-N REST reads can walk created_at in order
@@ -2742,7 +2843,10 @@ export class SqliteDocumentRepository {
       // the requested tie direction; never truncate before those filters.
       clauses.push("collection IN ('treatments', 'devicestatus')", "json_valid(body)", "collection = 'treatments'");
     }
-    if (policy === "api3" && query.includeDeleted !== true) clauses.push("is_valid != 0");
+    if (query.includeDeleted !== true) {
+      if (policy === "api3") clauses.push("is_valid != 0");
+      else if (collection === TREATMENTS || collection === ENTRIES || collection === DEVICESTATUS) clauses.push(LEGACY_VISIBLE_DOCUMENT_SQL);
+    }
     // Keep the original predicate/binding contract independently. Only small
     // filter lists may add the balanced eight-slot alternative: a legal
     // near-depth query must not grow past SQLite's expression-tree limit.
@@ -3075,7 +3179,7 @@ export class SqliteDocumentRepository {
     // candidate set and fail closed before executing when it exceeds the
     // explicit Free-plan budget. Never truncate then filter: that would return
     // a plausible but incorrect empty/page result.
-    if (collection === ENTRIES) this.assertEntryQueryWithinScanBudget(query, policy);
+    if (collection === ENTRIES && !windowSource) this.assertEntryQueryWithinScanBudget(query, policy);
     const choices = readPredicates.map(predicate => ({
       statement: `SELECT ${selectedColumns} FROM ${source}
         WHERE ${selectedColumns === "documents.*" ? treatmentSideDateSql(predicate.sql) : predicate.sql}${nativeApi3Order ? " AND collection = 'treatments'" : ""}
@@ -3203,7 +3307,7 @@ export class SqliteDocumentRepository {
     return mutations;
   }
 
-  queryLegacyEntries(query: HistoryQuery): JsonDocument[] {
+  queryLegacyEntries(query: HistoryQuery, completeWindow = false): JsonDocument[] {
     const filters: DocumentFilter[] = query.filters.map((filter) => ({ ...filter }));
     if (query.type !== null && query.type !== undefined) {
       filters.push({ field: "type", operator: "eq", value: query.type });
@@ -3215,7 +3319,9 @@ export class SqliteDocumentRepository {
       filters,
       sort: query.sort.map((sort) => ({ ...sort })),
       limit: query.count,
-    }, "legacy", ENTRIES, Number.MAX_SAFE_INTEGER).map((row) => materializeLegacy(row, ENTRIES));
+      includeDeleted: filters.some(filter => filter.field === "isValid"),
+    }, "legacy", ENTRIES, Number.MAX_SAFE_INTEGER, completeWindow ? this.completeEntryWindowSource(query) : undefined)
+      .map((row) => materializeLegacy(row, ENTRIES));
   }
 
   countLegacyDocuments(
@@ -3232,6 +3338,7 @@ export class SqliteDocumentRepository {
     const source = collection === ENTRIES ? this.entryQuerySource(filters, "legacy") : "documents";
     const clauses = collection === ENTRIES ? ["collection = 'entries'"] : ["collection = ?"];
     const bindings: SqlStorageValue[] = collection === ENTRIES ? [] : [collection];
+    if (!filters.some(filter => filter.field === "isValid")) clauses.push(LEGACY_VISIBLE_DOCUMENT_SQL);
     for (const filter of filters) {
       appendFilter(clauses, bindings, filter, "legacy", collection);
     }
@@ -3245,7 +3352,7 @@ export class SqliteDocumentRepository {
     const documents: JsonDocument[] = [];
     for (const row of this.sql.exec<DbDocumentV4>(
       `SELECT * FROM documents
-       WHERE collection = 'entries'
+       WHERE collection = 'entries' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
          AND sort_time >= ?
          AND ${realtimeNumericMeasurementSql("$.sgv")}
          AND NOT ${realtimeJsonTruthySql("$.mbg")}
@@ -3266,8 +3373,13 @@ export class SqliteDocumentRepository {
   }
 
   findLegacyEntryById(id: string): JsonDocument | null {
-    const canonical = this.findByIdRow(id, ENTRIES);
-    return canonical === undefined ? null : materializeLegacy(canonical, ENTRIES);
+    const normalized = OBJECT_ID.test(id) ? id.toLowerCase() : id;
+    const find = (key: string) => this.sql.exec<DbDocumentV4>(
+      `SELECT * FROM documents WHERE collection='entries' AND id=? AND ${LEGACY_VISIBLE_DOCUMENT_SQL} LIMIT 1`, key,
+    ).toArray()[0];
+    // Prior to normalization a string key could retain the uploader's original case.
+    const row = find(normalized) ?? (id === normalized ? undefined : find(id));
+    return row === undefined ? null : materializeLegacy(row, ENTRIES);
   }
 
   currentLegacyEntries(): JsonDocument[] {
@@ -3385,7 +3497,7 @@ export class SqliteDocumentRepository {
     ]>,
   ): DbDocumentV4 | undefined {
     const bindings: SqlStorageValue[] = [collection];
-    const clauses: string[] = [];
+    const clauses: string[] = collection === PROFILE ? [] : [LEGACY_VISIBLE_DOCUMENT_SQL];
     for (const [field, value] of fields) {
       const scalar = websocketSqlScalar(value);
       if (scalar === undefined) return undefined;
@@ -3420,13 +3532,16 @@ export class SqliteDocumentRepository {
       if (document[field]) selected.push([field, document[field]]);
     }
     if (document.NSCLIENT_ID) selected.push(["NSCLIENT_ID", document.NSCLIENT_ID]);
-    if (selected.length === 0) selected.push(["eventType", document.eventType]);
+    selected.push(["eventType", document.eventType]);
 
-    const bindings: SqlStorageValue[] = [TREATMENTS, lower, upper];
+    const identity = treatmentFallbackFields(document, false);
+    const bindings: SqlStorageValue[] = [TREATMENTS, lower, upper, ...identity.bindings];
     const clauses = [
+      "collection IN ('treatments', 'devicestatus')", "json_valid(body)", LEGACY_VISIBLE_DOCUMENT_SQL,
       "json_type(body, '$.created_at') = 'text'",
       "json_extract(body, '$.created_at') >= ?",
       "json_extract(body, '$.created_at') <= ?",
+      identity.sql,
     ];
     for (const [field, value] of selected) {
       const scalar = websocketSqlScalar(value);
@@ -3448,6 +3563,7 @@ export class SqliteDocumentRepository {
     collection: WebsocketRootCollectionName,
     input: JsonDocument,
     receivedAt: number,
+    readAllowed = false,
   ): WebsocketRootAddResult {
     return this.storage.transactionSync(() => {
       const document = sanitizeStoredDocument(input);
@@ -3459,16 +3575,23 @@ export class SqliteDocumentRepository {
       }
 
       if (collection === TREATMENTS) {
-        const exact = document.NSCLIENT_ID
-          ? this.websocketFirstByFields(TREATMENTS, [["NSCLIENT_ID", document.NSCLIENT_ID]])
-          : this.websocketFirstByFields(TREATMENTS, [
-            ["created_at", document.created_at],
-            ["eventType", document.eventType],
-          ]);
-        if (exact !== undefined) {
-          return { documents: [materializeLegacy(exact)], changed: false };
+        const key = fallbackKey(document);
+        const fields = treatmentFallbackFields(document, false);
+        // A normal NSClient retry has the same timestamp and type. Seek that
+        // bucket before looking for the same client identity at any time.
+        let exact = key === null ? undefined : this.sql.exec<DbDocumentV4>(
+          `SELECT * FROM documents WHERE collection = ? AND fallback_key = ? AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
+           AND json_extract(body, '$.created_at') IS ? AND ${fields.sql}
+           ORDER BY created_at ASC, id ASC LIMIT 1`,
+          TREATMENTS, key, websocketSqlScalar(document.created_at) ?? null, ...fields.bindings,
+        ).toArray()[0];
+        if (exact === undefined && document.NSCLIENT_ID) {
+          exact = this.websocketFirstByFields(TREATMENTS, [["NSCLIENT_ID", document.NSCLIENT_ID]]);
         }
-        const similar = this.websocketSimilarTreatment(document);
+        if (exact !== undefined) {
+          return { documents: [readAllowed ? materializeLegacy(exact) : { ...document, _id: exact.id }], changed: false };
+        }
+        const similar = document.NSCLIENT_ID ? undefined : this.websocketSimilarTreatment(document);
         if (similar !== undefined) {
           const updated = materializeLegacy(similar);
           updated.created_at = document.created_at!;
@@ -3481,14 +3604,14 @@ export class SqliteDocumentRepository {
             undefined,
             TREATMENTS,
           );
-          return { documents: [mutation.document], changed: true };
+          return { documents: [readAllowed ? mutation.document : { ...document, _id: similar.id }], changed: true };
         }
       } else if (collection === DEVICESTATUS) {
         const exact = document.NSCLIENT_ID
           ? this.websocketFirstByFields(DEVICESTATUS, [["NSCLIENT_ID", document.NSCLIENT_ID]])
           : this.websocketFirstByFields(DEVICESTATUS, [["created_at", document.created_at]]);
         if (exact !== undefined) {
-          return { documents: [materializeLegacy(exact)], changed: false };
+          return { documents: [readAllowed ? materializeLegacy(exact) : { ...document, _id: exact.id }], changed: false };
         }
       } else if (collection === PROFILE) {
         const existing = document.NSCLIENT_ID
@@ -3920,63 +4043,54 @@ export class SqliteDocumentRepository {
     emitRealtime = false,
   ): DocumentDeleteResult {
     return this.storage.transactionSync(() => {
-      const existing = this.findByIdentity(identity, collection);
-      if (existing === undefined) return { deleted: false, permanent };
-      this.assertWritable(existing);
-      if (permanent) {
-        const history = this.sql.exec<{ change_id: number }>(
-          `SELECT change_id FROM document_changes
-           WHERE collection = ? AND id = ?
-           LIMIT ?`,
-          collection,
-          existing.id,
-          MAX_SYNCHRONOUS_ENTRY_DELETES + 1,
-        ).toArray();
-        if (history.length > MAX_SYNCHRONOUS_ENTRY_DELETES) {
-          return { deleted: false, permanent: true, tooLarge: true };
-        }
-        const finishReadMutation = this.onBeforeDataMutation?.(collection, existing.id, existing.body, undefined);
-        try {
-          this.sql.exec(
-            "DELETE FROM document_changes WHERE collection = ? AND id = ?",
-            collection,
-            existing.id,
-          );
-          this.sql.exec(
-            "DELETE FROM documents WHERE collection = ? AND id = ?",
-            collection,
-            existing.id,
-          );
-          if (collection === ENTRIES) this.sql.exec("DELETE FROM entries WHERE id = ?", existing.id);
-          if (emitRealtime && this.onApi3RealtimeMutation !== undefined) {
-            this.onApi3RealtimeMutation({ type: "delete", collection, identifier: identity });
-          }
-          this.onDataMutation?.(collection);
-          return { deleted: true, permanent: true };
-        } finally { finishReadMutation?.(); }
+      // SQLite stores one physical form of a 24-hex _id. Older data can
+      // still contain both a legacy _id row and a v3 identifier row for it.
+      const identified = this.sql.exec<DbDocumentV4>(
+        `SELECT * FROM documents WHERE collection = ? AND identifier = ? LIMIT ?`,
+        collection, identity, MAX_SYNCHRONOUS_ENTRY_DELETES + 1,
+      ).toArray();
+      const byId = this.findByIdRow(websocketStorageId(identity) ?? identity, collection);
+      if (byId !== undefined && !parseBody(byId.body).identifier && !identified.some(row => row.id === byId.id)) {
+        identified.push(byId);
       }
-      const document = materializeLegacy(existing);
-      document.isValid = false;
-      if (actor !== null) document.modifiedBy = actor;
-      const mutation = this.writeSnapshot(
-        existing.id,
-        document,
-        existing,
-        "delete",
-        "api3",
-        undefined,
-        collection,
-      );
-      if (mutation.srvModified === null) throw new Error("soft delete has no srvModified");
+      if (identified.length === 0) return { deleted: false, permanent };
+      if (identified.length > MAX_SYNCHRONOUS_ENTRY_DELETES) return { deleted: false, permanent, tooLarge: true };
+      for (const row of identified) this.assertWritable(row);
+      if (permanent) {
+        // Bound the total history work across all stored forms before the
+        // first mutation. The indexed subquery stops at the existing cap.
+        const revisions = this.sql.exec<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM (
+            SELECT 1 FROM document_changes WHERE collection = ?
+              AND id IN (SELECT value FROM json_each(?)) LIMIT ?
+          )`, collection, JSON.stringify(identified.map(row => row.id)), MAX_SYNCHRONOUS_ENTRY_DELETES + 1,
+        ).one().n;
+        if (revisions > MAX_SYNCHRONOUS_ENTRY_DELETES) return { deleted: false, permanent, tooLarge: true };
+      }
+
+      let result: DocumentDeleteResult = { deleted: true, permanent };
+      for (const row of identified) {
+        if (permanent) {
+          const finishReadMutation = this.onBeforeDataMutation?.(collection, row.id, row.body, undefined);
+          try {
+            this.sql.exec("DELETE FROM document_changes WHERE collection = ? AND id = ?", collection, row.id);
+            this.sql.exec("DELETE FROM documents WHERE collection = ? AND id = ?", collection, row.id);
+            if (collection === ENTRIES) this.sql.exec("DELETE FROM entries WHERE id = ?", row.id);
+            this.onDataMutation?.(collection);
+          } finally { finishReadMutation?.(); }
+        } else {
+          const document = materializeLegacy(row);
+          document.isValid = false;
+          if (actor !== null) document.modifiedBy = actor;
+          const mutation = this.writeSnapshot(row.id, document, row, "delete", "api3", undefined, collection);
+          if (mutation.srvModified === null) throw new Error("soft delete has no srvModified");
+          result = { deleted: true, permanent, revision: mutation.revision, srvModified: mutation.srvModified };
+        }
+      }
       if (emitRealtime && this.onApi3RealtimeMutation !== undefined) {
         this.onApi3RealtimeMutation({ type: "delete", collection, identifier: identity });
       }
-      return {
-        deleted: true,
-        permanent: false,
-        revision: mutation.revision,
-        srvModified: mutation.srvModified,
-      };
+      return result;
     });
   }
 

@@ -39,7 +39,7 @@ describe("cached realtime entry results match fresh SQLite queries", () => {
         JSON.stringify(options)));
       expect(changed.ok).toBe(true);
       expect(verify().mbgs).toHaveLength(1);
-      expect((await instance.api3DeleteDocument("entries", "recent", true, null)).deleted).toBe(true);
+      expect((await instance.api3DeleteDocument("entries", "recent", false, null)).deleted).toBe(true);
       expect(verify().mbgs).toHaveLength(0);
       // Force a snapshot inside an entry mutation, then roll back the outer
       // transaction; uncommitted data must never escape through the cache.

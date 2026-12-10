@@ -85,6 +85,7 @@ export type RealtimeRootWriteCollection =
 export type RealtimeRootWriteRequest =
   | {
       event: "dbAdd";
+      readAllowed: boolean;
       collection: RealtimeRootWriteCollection;
       data: unknown;
       receivedAt: number;
@@ -112,9 +113,11 @@ export interface RealtimeNotificationProcessResult extends NotificationProcessRe
   delivered: number;
 }
 
-export type RealtimeAlarmAuthorization =
-  | { mode: "accessToken" }
-  | { mode: "web"; read: boolean; ack: boolean };
+export interface RealtimeAlarmAuthorization {
+  mode: "accessToken" | "web";
+  read: boolean;
+  ack: boolean;
+}
 
 export interface RealtimeSnapshot {
   devicestatus: unknown[];
@@ -313,11 +316,10 @@ function randomLeaseToken(): string {
   return crypto.randomUUID();
 }
 
-function recordValue(value: unknown, label: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new RealtimeSessionError("bad_packet", `${label} must be an object`);
-  }
-  return value as Record<string, unknown>;
+function socketMessage(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
 }
 
 function socketIoV5FromV4(packet: SocketIoV4Packet): SocketIoV5Packet {
@@ -1370,9 +1372,7 @@ export class RealtimeSessionService {
 
   /**
    * Trusted server-side notification outlet used by the future plugin/bus
-   * adapter. Like upstream namespace.emit(), this broadcasts to every current
-   * `/alarm` connection (subscription only controls ACK authority) and does not
-   * create an offline replay log.
+   * adapter. The v15.0.9 AlarmReceivers room gets live notifications.
    */
   publishAlarmNotification(notification: Record<string, unknown>): number {
     let packet: EngineIoV4Packet;
@@ -1662,7 +1662,8 @@ export class RealtimeSessionService {
         return;
       }
       if (packet.namespace === "/alarm") {
-        const socketSid = this.repository.connectAlarmNamespace(session.sid, this.now());
+        const anonymous = await this.authorizeAlarm({});
+        const socketSid = this.repository.connectAlarmNamespace(session.sid, this.now(), anonymous?.read === true);
         if (socketSid === null) {
           throw new RealtimeSessionError(
             "bad_packet",
@@ -1774,29 +1775,19 @@ export class RealtimeSessionService {
       let result: Record<string, unknown>;
       if (authorization === null) {
         result = { success: false, message: "Missing or bad accessToken" };
-      } else if (authorization.mode === "accessToken") {
-        this.repository.setAlarmSubscription(
-          session.sid,
-          "accessToken",
-          false,
-          true,
-          this.now(),
-        );
-        result = { success: true, message: "Subscribed for alarms" };
       } else {
         this.repository.setAlarmSubscription(
           session.sid,
-          "web",
+          authorization.mode,
           authorization.read,
           authorization.ack,
           this.now(),
         );
-        result = {
-          success: true,
-          message: "Subscribed for alarms",
-          read: authorization.read,
-          ack: authorization.ack,
-        };
+        result = { success: true, message: "Subscribed for alarms" };
+        if (authorization.mode === "web") {
+          result.read = authorization.read;
+          result.ack = authorization.ack;
+        }
       }
       if (packet.id !== undefined) {
         outbound.push(wrapSocketIoV5Packet({
@@ -1867,10 +1858,7 @@ export class RealtimeSessionService {
   ): Promise<void> {
     const eventName = packet.data[0];
     if (eventName === "authorize") {
-      if (packet.data.length !== 2) {
-        throw new RealtimeSessionError("bad_packet", "authorize requires one object payload");
-      }
-      const message = recordValue(packet.data[1], "authorize payload");
+      const message = socketMessage(packet.data[1]) ?? {};
       const authorization = await this.authorize(message);
 
       if (authorization === null) {
@@ -1948,15 +1936,12 @@ export class RealtimeSessionService {
       || eventName === "dbUpdateUnset"
       || eventName === "dbRemove"
     ) {
-      const rawMessage = packet.data.length >= 2 ? packet.data[1] : undefined;
-      const message = typeof rawMessage === "object"
-          && rawMessage !== null
-          && !Array.isArray(rawMessage)
-        ? rawMessage as Record<string, unknown>
-        : {};
-      const collection = realtimeRootWriteCollection(message.collection);
+      const message = socketMessage(packet.data[1]);
+      const collection = realtimeRootWriteCollection(message?.collection);
       let acknowledgement: unknown;
-      if (collection === null) {
+      if (message === null) {
+        acknowledgement = { result: "Invalid request" };
+      } else if (collection === null) {
         acknowledgement = { result: "Wrong collection" };
       } else if (!session.authorized) {
         acknowledgement = { result: "Not authorized" };
@@ -1970,13 +1955,14 @@ export class RealtimeSessionService {
         const receivedAt = this.now();
         const id = eventName === "dbAdd" ? null : realtimeRootWriteId(message._id);
         if (eventName !== "dbAdd" && id === null) {
-          acknowledgement = { result: "Missing _id" };
+          acknowledgement = { result: "Missing or invalid _id" };
         } else {
           let result: RealtimeRootWriteResult;
           try {
             result = eventName === "dbAdd"
               ? await this.writeRoot({
                 event: "dbAdd",
+                readAllowed: session.readAllowed,
                 collection,
                 data: message.data,
                 receivedAt,
@@ -1996,11 +1982,10 @@ export class RealtimeSessionService {
                   receivedAt,
                 });
           } catch {
-            // Locked websocket.js logs storage failures but keeps the namespace
-            // connected. dbAdd reports an empty result; update/unset/remove
-            // have already exposed their optimistic success callback shape.
             result = {
-              acknowledgement: eventName === "dbAdd" ? [] : { result: "success" },
+              acknowledgement: eventName === "dbAdd" ? [] : {
+                result: eventName === "dbRemove" ? "Unable to process removal" : "Unable to process update",
+              },
               changed: false,
             };
           }
@@ -2021,24 +2006,21 @@ export class RealtimeSessionService {
     }
 
     if (eventName === "loadRetro") {
-      if (packet.data.length !== 2) {
-        throw new RealtimeSessionError("bad_packet", "loadRetro requires one object payload");
-      }
-      recordValue(packet.data[1], "loadRetro payload");
-      const devicestatus = this.retroDeviceStatus(this.now());
+      const permitted = session.authorized ? session.readAllowed : (await this.authorize({}))?.read === true;
       // Locked upstream calls the callback before emitting retroUpdate.
       if (packet.id !== undefined) {
         outbound.push(wrapSocketIoV5Packet({
           type: "ack",
           namespace: "/",
           id: packet.id,
-          data: [{ result: "success" }],
+          data: [{ result: permitted ? "success" : "Not permitted" }],
         }));
       }
+      if (!permitted) return;
       outbound.push(wrapSocketIoV5Packet({
         type: "event",
         namespace: "/",
-        data: ["retroUpdate", { devicestatus: devicestatus ?? [] }],
+        data: ["retroUpdate", { devicestatus: this.retroDeviceStatus(this.now()) ?? [] }],
       }));
       return;
     }

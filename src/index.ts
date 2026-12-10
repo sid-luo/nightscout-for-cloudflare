@@ -1,3 +1,4 @@
+import { normalizeV1Count, warnV1Count, V1_COUNT_WINDOW_LIMIT, type V1CountMode } from "./api-v1-count";
 import { EntryStore } from "./entry-store";
 import { DexcomShareConnector } from "./dexcom-share-connector";
 import { SourceConnector } from "./source-connector";
@@ -34,6 +35,7 @@ import {
 import { newTrie } from "shiro-trie";
 import {
   filterDocuments,
+  requestedLegacyValidity,
   findInvalidLegacyObjectId,
   isValidLegacyObjectId,
   normalizeTreatmentNumbers,
@@ -44,6 +46,7 @@ import {
 } from "./documents";
 import {
   ApiError,
+  entriesMaximumCount,
   legacyEntryPreview,
   parseLegacyEntryPayload,
   parseEntryTypeFilter,
@@ -180,6 +183,8 @@ type AppEnv = Omit<Env, "API_SECRET"> & DexcomShareEnvironment & SourceEnvironme
   API3_MAX_LIMIT?: string;
   ENTRIES_MAX_BATCH_SIZE?: string;
   ENTRIES_MAX_COUNT?: string;
+  API_V1_COUNT_LEADING_NUMBER?: string;
+  API_V1_COUNT_ZERO_WINDOW?: string;
   ALLOW_UNRESTRICTED_FRAME_EMBEDDING?: string;
   AUTH_DEFAULT_ROLES?: string;
   AUTH_FAIL_DELAY?: string;
@@ -1324,7 +1329,7 @@ function legacyEchoInput(
   model: string | undefined,
   spec: string | undefined,
 ): Record<string, unknown> {
-  if (spec !== undefined && /^[a-f\d]{24}$/.test(spec)) {
+  if (spec !== undefined && OBJECT_ID.test(spec)) {
     return { find: { _id: spec } };
   }
   const parameters = new URLSearchParams(url.search);
@@ -1588,7 +1593,7 @@ function legacyMongoDocumentQuery(
     filters,
     ...(sorts.length === 0 ? {} : { sort: sorts }),
     limit: MAX_LEGACY_PATTERN_CANDIDATES,
-    includeDeleted: true,
+    includeDeleted: filters.some(filter => filter.field === "isValid"),
     legacyUuidHandling: uuidHandling,
   };
 }
@@ -1831,6 +1836,16 @@ async function renderLegacyEntries(
   return withoutBodyForHead(request, new Response(body, { status: 200, headers }));
 }
 
+async function completeEntriesWindow(store: DurableObjectStub<EntryStore>, query: Parameters<EntryStore["getEntriesJson"]>[0]): Promise<string> {
+  if (typeof store.getLegacyEntriesWindowJson === "function") {
+    try { return await store.getLegacyEntriesWindowJson(query); }
+    catch (error) {
+      if (!isMissingDurableObjectRpcMethod(error, "getLegacyEntriesWindowJson")) throw error;
+    }
+  }
+  throw new ApiError(503, "count_window_unavailable", "Date-window reads require the updated storage adapter");
+}
+
 async function legacyEntriesResponse(
   store: DurableObjectStub<EntryStore>,
   query: Parameters<EntryStore["getEntriesJson"]>[0],
@@ -1902,6 +1917,7 @@ async function handleEntriesApi(
   request: Request,
   env: AppEnv,
   url: URL,
+  countMode: V1CountMode,
 ): Promise<Response | null> {
   const splitPath = splitLegacyEntriesExtension(url.pathname);
   const readMethod = request.method === "GET" || request.method === "HEAD";
@@ -2017,6 +2033,9 @@ async function handleEntriesApi(
   );
   if (readMethod && timesMatch !== null) {
     await requirePermission(request, env, url, "api:entries:read");
+    if (countMode === "empty") return renderLegacyEntries(request, [], splitPath.extension);
+    if (countMode === "window") throw new ApiError(413, "count_window_unsupported",
+      "An explicit count is required for date windows on pattern routes");
     let prefix: string | undefined;
     let regex: string | undefined;
     try {
@@ -2038,6 +2057,9 @@ async function handleEntriesApi(
   );
   if (readMethod && sliceMatch !== null) {
     await requirePermission(request, env, url, "api:entries:read");
+    if (countMode === "empty") return renderLegacyEntries(request, [], splitPath.extension);
+    if (countMode === "window") throw new ApiError(413, "count_window_unsupported",
+      "An explicit count is required for date windows on pattern routes");
     let storage: string;
     let field: string;
     let type: string | undefined;
@@ -2155,24 +2177,21 @@ async function handleEntriesApi(
   if (readMethod) {
     await requirePermission(request, env, url, "api:entries:read");
     const store = env.ENTRY_STORE.getByName(tenant);
-    if (spec !== undefined && /^[a-f\d]{24}$/.test(spec)) {
+    if (spec !== undefined && OBJECT_ID.test(spec)) {
       // Locked getEntry() bypasses the default count/date window and the
       // formatter always emits an array, even for this single-record route.
-      const entries = await store.getEntryById(spec.toLowerCase());
-      if (entries.length === 0) {
-        return json({
-          status: 500,
-          message: "Mongo Error",
-          description: `No such id: '${spec}'`,
-        }, { status: 500 });
-      }
+      const entries = await store.getEntryById(spec);
       return renderLegacyEntries(request, entries, splitPath.extension, entries[0]?.type);
     }
-    const query = parseHistoryQuery(url, env.ENTRIES_MAX_COUNT);
+    if (countMode === "empty") return renderLegacyEntries(request, [], splitPath.extension, spec);
+    const windowLimit = Math.min(entriesMaximumCount(env.ENTRIES_MAX_COUNT), V1_COUNT_WINDOW_LIMIT);
+    if (countMode === "window") url.searchParams.set("count", String(windowLimit + 1));
+    const query = parseHistoryQuery(url, countMode === "window" ? windowLimit + 1 : env.ENTRIES_MAX_COUNT);
     if (spec !== undefined) query.type = spec;
-    const decision = JSON.parse(spec === undefined
-      ? await legacyEntriesResponse(store, query, request.headers.get("If-Modified-Since"))
-      : await store.getEntriesJson(query)) as
+    const result = countMode === "window" ? await completeEntriesWindow(store, query)
+      : spec === undefined ? await legacyEntriesResponse(store, query, request.headers.get("If-Modified-Since"))
+      : await store.getEntriesJson(query);
+    const decision = JSON.parse(result) as
         | { ok: true; result: PublicEntry[]; notModified?: boolean; contextLastModified?: number }
         | { ok: false; status?: number; message: string };
     if (decision.ok && decision.notModified && decision.contextLastModified !== undefined) {
@@ -2188,6 +2207,7 @@ async function handleEntriesApi(
       }
       throw new Error(decision.message);
     }
+    if (countMode === "window") assertV1WindowFits(decision.result.length, windowLimit);
     return renderLegacyEntries(
       request,
       decision.result,
@@ -2210,7 +2230,7 @@ async function handleEntriesApi(
     if (url.searchParams.has("_nscf_batch") && (spec === undefined || spec === "*")) {
       return handleMaintenanceDelete(store, "entries", url);
     }
-    const id = spec !== undefined && /^[a-f\d]{24}$/.test(spec);
+    const id = spec !== undefined && OBJECT_ID.test(spec);
     const model = spec !== undefined && spec !== "*" && !id
       ? spec
       : null;
@@ -2247,7 +2267,7 @@ async function handleEntriesApi(
       ? null
       : model ?? parseEntryTypeFilter(url);
     const deleted = await store.deleteEntries(
-      id ? [spec.toLowerCase()] : [],
+      id ? [...new Set([spec.toLowerCase(), spec])] : [],
       lte,
       gte,
       type,
@@ -2271,7 +2291,7 @@ async function handleEntriesApi(
 
 interface CollectionRoute {
   requested: "activity" | "food" | "profile" | "profiles" | "treatments" | "devicestatus";
-  collection: DocumentCollection;
+  collection: Exclude<CollectionRoute["requested"], "profiles">;
   segment: string | undefined;
 }
 
@@ -2314,7 +2334,7 @@ function collectionRoute(pathname: string): CollectionRoute | null {
   const requested = match[1] as CollectionRoute["requested"];
   return {
     requested,
-    collection: requested === "profiles" ? "profile" : (requested as DocumentCollection),
+    collection: requested === "profiles" ? "profile" : requested,
     segment: match[2]?.replace(/\.json$/, ""),
   };
 }
@@ -2336,6 +2356,13 @@ function defaultDocumentCount(collection: DocumentCollection, url: URL): number 
   if (collection === "profile") return 10;
   if (collection === "treatments") return hasFindQuery(url) ? 1000 : 100;
   return 10;
+}
+
+function assertV1WindowFits(matches: number, limit = V1_COUNT_WINDOW_LIMIT): void {
+  if (matches > limit) {
+    throw new ApiError(413, "count_window_exceeded",
+      `This date window exceeds ${limit} results. Request smaller date windows or an explicit count.`);
+  }
 }
 
 function legacyCount(url: URL, defaultCount: number): number {
@@ -2402,9 +2429,13 @@ async function legacyDeviceStatusQueryResponse(store: DurableObjectStub<EntrySto
       if (!isMissingDurableObjectRpcMethod(error, "getLegacyDeviceStatusQueryJson")) throw error;
     }
   }
-  const candidates = parseDocuments(await legacyDeviceStatusResponse(store, limit));
-  // The query-aware RPC already applies the original JavaScript query. Older
-  // RPCs return candidates, so only their fallback needs filtering/sorting.
+  let candidates = parseDocuments(await legacyDeviceStatusResponse(store, limit));
+  if (!requestedLegacyValidity(url)) {
+    if (limit < 5000 && candidates.length === limit && candidates.some(doc => doc.isValid === false)) {
+      candidates = parseDocuments(await legacyDeviceStatusResponse(store, 5000));
+    }
+    candidates = candidates.filter(doc => doc.isValid !== false);
+  }
   return JSON.stringify(filterDocuments(candidates, url, defaultDocumentCount("devicestatus", url)));
 }
 
@@ -2412,6 +2443,7 @@ async function handleCollectionApi(
   request: Request,
   env: AppEnv,
   url: URL,
+  countMode: V1CountMode,
 ): Promise<Response | null> {
   const route = collectionRoute(url.pathname);
   if (route === null) return null;
@@ -2422,6 +2454,31 @@ async function handleCollectionApi(
   if (request.method === "GET" || request.method === "HEAD") {
     if (!isLegacyCollectionGetRoute(route)) return null;
     await requirePermission(request, env, url, `api:${collection}:read`);
+    const usesCount = collection !== "food" && segment !== "current";
+    if (usesCount && countMode === "empty") return json([]);
+    if (countMode === "window" && usesCount) {
+      let page: string | null;
+      try {
+        if (typeof store.getLegacyCountWindowJson !== "function") throw new ApiError(503,
+          "count_window_unavailable", "Date-window reads require the updated storage adapter");
+        const query = collection === "treatments"
+          ? JSON.stringify(parseTreatmentQuery(url, 1000, uuidHandling))
+          : new URLSearchParams([...url.searchParams].filter(([key]) =>
+            key === "count" || key.startsWith("find[") || key.startsWith("sort["))).toString();
+        page = await store.getLegacyCountWindowJson(collection, query, uuidHandling);
+      } catch (error) {
+        if (!isMissingDurableObjectRpcMethod(error, "getLegacyCountWindowJson")) throw error;
+        throw new ApiError(503, "count_window_unavailable", "Date-window reads require the updated storage adapter");
+      }
+      if (page === null) throw new ApiError(413, "count_window_source_exceeded",
+        "This legacy collection exceeds its 5000-document search budget. Request a bounded subset with an explicit count.");
+      const documents = parseDocuments(page);
+      assertV1WindowFits(documents.length);
+      const rows = collection === "treatments" ? normalizeTreatmentNumbers(documents) : documents;
+      const modified = collection === "activity" || collection === "treatments" ? latestDocumentTime(rows) : null;
+      if (modified !== null && modified <= Date.parse(request.headers.get("If-Modified-Since") ?? "")) return notModified(modified);
+      return json(rows, modified === null ? {} : { headers: { "Last-Modified": new Date(modified).toUTCString() } });
+    }
     if ((collection === "profile" || collection === "devicestatus") && isSourceHistoryPage(url, requested)) {
       try {
         if (typeof store.getLegacySourcePageJson === "function") {
@@ -2444,13 +2501,17 @@ async function handleCollectionApi(
     }
     if (collection === "profile" && segment === "current"
       && typeof store.getLegacyProfileCurrentJson === "function") {
-      try { return json(JSON.parse(await store.getLegacyProfileCurrentJson())); }
+      try {
+        const current = JSON.parse(await store.getLegacyProfileCurrentJson()) as JsonDocument | null;
+        // A still-running older isolate may return the most recent tombstone.
+        if (current?.isValid !== false) return json(current);
+      }
       catch (error) {
         if (!(error instanceof Error)
           || !/^RPC receiver does not implement the method "getLegacyProfileCurrentJson"\.?$/.test(error.message)) throw error;
       }
     }
-    const all = collection === "treatments"
+    const candidates = collection === "treatments"
       ? normalizeTreatmentNumbers(parseDocuments(await callUuidAwareRpc(
         uuidHandling,
         "queryLegacyTreatmentsWithUuidHandling",
@@ -2469,6 +2530,9 @@ async function handleCollectionApi(
       : collection === "devicestatus"
         ? parseDocuments(await legacyDeviceStatusQueryResponse(store, url))
         : parseDocuments(await store.listDocuments(collection));
+    const publicList = collection === "food" || (collection === "profile" &&
+      (requested === "profile" || !requestedLegacyValidity(url)));
+    const all = publicList ? candidates.filter(row => row.isValid !== false) : candidates;
     if (collection === "profile" && segment === "current") return json(all[0] ?? null);
     // The locked Food storage helpers do not consume request query options.
     // Preserve their all/regular/quickpicks behavior instead of routing Food
@@ -2833,7 +2897,7 @@ async function handleAuthorizationApi(
 
 function api3VersionInfo(): Record<string, unknown> {
   return {
-    version: "15.0.8",
+    version: "15.0.9",
     apiVersion: "3.0.5",
     srvDate: Date.now(),
     storage: {
@@ -2921,7 +2985,7 @@ async function authenticateApi3(
   return { ok: true, authorized: resolution.authorized, store };
 }
 
-async function handleApi(request: Request, env: AppEnv, url: URL): Promise<Response> {
+async function handleApi(request: Request, env: AppEnv, url: URL, countMode: V1CountMode): Promise<Response> {
   const isApi3 = url.pathname === "/api/v3" || url.pathname.startsWith("/api/v3/");
   let api3Pathname = url.pathname;
   let api3ExtensionMimeType: string | undefined;
@@ -3292,7 +3356,7 @@ async function handleApi(request: Request, env: AppEnv, url: URL): Promise<Respo
       payload,
     );
     const store = env.ENTRY_STORE.getByName(resolveTenant(request, url));
-    const profiles = parseDocuments(await store.listDocuments("profile"));
+    const profiles = parseDocuments(await store.listDocuments("profile")).filter(row => row.isValid !== false);
     try {
       const prepared = prepareLoopPush(
         payload,
@@ -3423,10 +3487,10 @@ async function handleApi(request: Request, env: AppEnv, url: URL): Promise<Respo
     });
   }
 
-  const entriesResponse = await handleEntriesApi(request, env, url);
+  const entriesResponse = await handleEntriesApi(request, env, url, countMode);
   if (entriesResponse !== null) return entriesResponse;
 
-  const collectionResponse = await handleCollectionApi(request, env, url);
+  const collectionResponse = await handleCollectionApi(request, env, url, countMode);
   if (collectionResponse !== null) return withoutBodyForHead(request, collectionResponse);
 
   const authorizationResponse = await handleAuthorizationApi(request, env, url);
@@ -3592,18 +3656,23 @@ function bootstrapDexcomShareConnector(
 }
 
 const application = {
-  async fetch(
-    request: Request,
-    env: AppEnv,
-    ctx?: ExecutionContext,
-  ): Promise<Response> {
+  async fetch(request: Request, env: AppEnv, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    if (!/^\/api\/v[12](?:\/|$)/.test(url.pathname)) return this.dispatch(request, env, ctx, url, "normal");
+    const count = normalizeV1Count(request.method, url, env);
+    const response = await this.dispatch(request, env, ctx, url, count.mode);
+    return warnV1Count(withoutBodyForHead(request, response), count.warning);
+  },
+
+  async dispatch(
+    request: Request, env: AppEnv, ctx: ExecutionContext | undefined, url: URL, countMode: V1CountMode,
+  ): Promise<Response> {
     try {
       const secretConfigurationError = validateApiSecretConfiguration(request, env, url);
       if (secretConfigurationError !== null) return secretConfigurationError;
       bootstrapDexcomShareConnector(request, env, url, ctx);
       if (url.pathname === "/healthz") {
-        return json({ status: "ok", upstream: "v15.0.8", storage: "sqlite-durable-object" });
+        return json({ status: "ok", upstream: "v15.0.9", storage: "sqlite-durable-object" });
       }
       if (url.pathname === "/pebble" || url.pathname === "/pebble/") {
         return await handlePebble(request, env, url);
@@ -3631,7 +3700,12 @@ const application = {
         );
       }
       if (url.pathname.startsWith("/api/")) {
-        return await handleApi(request, env, url);
+        if (countMode === "invalid") {
+          const minimum = request.method === "DELETE" ? 1 : 0;
+          return withoutBodyForHead(request, json({ status: 400, message: "Bad count",
+            description: `count must be a whole number of documents, ${minimum} or greater` }, { status: 400 }));
+        }
+        return await handleApi(request, env, url, countMode);
       }
       const platformPage = await servePlatformPage(request, env, url);
       if (platformPage !== null) return platformPage;
@@ -3683,7 +3757,7 @@ const application = {
       return json({ error: { code: "internal_error", message: "Internal server error" } }, { status: 500 });
     }
   },
-} satisfies ExportedHandler<AppEnv>;
+};
 
 export default {
   async fetch(request: Request, env: AppEnv, ctx?: ExecutionContext): Promise<Response> {

@@ -17,7 +17,7 @@ const files = [
   "./tests/cob.test.js",
   "./tests/openaps.test.js",
   "./tests/openaps.missingPill.test.js",
-  "./tests/loop-server.test.js",
+  "./tests/loop-apns-connections.test.js",
   "./tests/pump.test.js",
   "./tests/basalprofileplugin.test.js",
   "./tests/treatmentnotify.test.js",
@@ -31,17 +31,14 @@ const files = [
   "./tests/ar2.test.js",
 ];
 
-const result = spawnSync(
-  mocha,
-  ["--timeout", "5000", "--exit", ...files],
-  {
-    cwd: upstreamRoot,
-    env: process.env,
-    stdio: "inherit",
-  },
-);
-
-if (result.error) throw result.error;
-if (result.status !== 0) process.exit(result.status ?? 1);
+// Plugin suites can mutate upstream's shared settings at module load. A fresh
+// process per file preserves the defaults the standalone fixtures expect.
+for (const file of files) {
+  const result = spawnSync(mocha, ["--timeout", "5000", "--exit", file], {
+    cwd: upstreamRoot, env: process.env, stdio: "inherit",
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) process.exit(result.status ?? 1);
+}
 
 console.log("Locked upstream server/data-plugin files passed unchanged (counts above).");

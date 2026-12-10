@@ -233,10 +233,19 @@ function comparable(value: unknown, field: string): number | string | boolean | 
   return value;
 }
 
+export function requestedLegacyValidity(url: URL): boolean {
+  return [...url.searchParams.keys()].some(key => LEGACY_FIND_PARAMETER.exec(key)?.[1] === "isValid");
+}
+
+function comparisonOperand(value: string, field: string) {
+  if (field === "isValid" && (value === "false" || value === "true")) return value === "true";
+  return comparable(value, field);
+}
+
 function matches(actual: unknown, operator: string | undefined, expectedText: string, field: string): boolean {
   if (operator === "$exists") return (actual !== undefined) === (expectedText !== "false" && expectedText !== "0");
   if (operator === "$in") {
-    const choices = expectedText.split(",").map((value) => comparable(value.trim(), field));
+    const choices = expectedText.split(",").map((value) => comparisonOperand(value.trim(), field));
     return choices.some((choice) => comparable(actual, field) === choice);
   }
 
@@ -244,7 +253,7 @@ function matches(actual: unknown, operator: string | undefined, expectedText: st
     return operator === "$ne";
   }
   const left = comparable(actual, field);
-  const right = comparable(expectedText, field);
+  const right = comparisonOperand(expectedText, field);
   if (operator === "$ne") return left !== right;
   if (actual === undefined) return false;
   if (operator === undefined && expectedText.startsWith("/") && expectedText.lastIndexOf("/") > 0) {
@@ -324,7 +333,8 @@ export function normalizeTreatmentNumbers(documents: JsonDocument[]): JsonDocume
   });
 }
 
-function treatmentQueryScalar(field: string, value: string): string | number {
+function treatmentQueryScalar(field: string, value: string): string | number | boolean {
+  if (field === "isValid" && (value === "false" || value === "true")) return value === "true";
   if (TREATMENT_NUMERIC_QUERY_FIELDS.has(field)) {
     const numeric = Number.parseInt(value, 10);
     if (!Number.isFinite(numeric)) {
@@ -487,7 +497,7 @@ export function parseTreatmentQuery(
   const query: DocumentQuery = {
     filters,
     limit: count,
-    includeDeleted: true,
+    includeDeleted: filters.some(filter => filter.field === "isValid"),
     legacyUuidHandling: uuidHandling,
   };
   if (sortFields.size > 0) query.sort = Array.from(sortFields, ([field, direction]) => ({ field, direction }));

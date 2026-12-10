@@ -79,8 +79,10 @@ describe("locked API3 storage contracts on SQLite Durable Objects", () => {
       "storage-find-6",
     ]);
 
+    expect(() => parseApi3Search(new URL("https://example.test/api/v3/treatments?limit=5.9")))
+      .toThrow("Parameter limit out of tolerance");
     const floatPaging = parseApi3Search(new URL(
-      "https://example.test/api/v3/treatments?limit=5.9&skip=2.4&sort=date",
+      "https://example.test/api/v3/treatments?limit=5&skip=2.4&sort=date",
     ));
     expect(floatPaging).toMatchObject({ limit: 5, skip: 2 });
     const floatPage = JSON.parse(await stub.api3QueryCollection(

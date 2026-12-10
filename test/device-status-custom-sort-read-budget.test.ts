@@ -237,7 +237,9 @@ describe("bounded query-field device candidate representations", () => {
   });
 
   it("preserves the original helper over complete referenced leaves, including missing parents and inherited roots", () => {
-    const originals = Array.from({ length: 24 }, (_, n) => ({ ...status(n, 1_800_000_000_000 - n), _id: `public-${n}` }));
+    const originals = Array.from({ length: 24 }, (_, n) => ({
+      ...status(n, 1_800_000_000_000 - n), _id: `public-${n}`, ...(n === 0 ? { isValid: false } : {}),
+    }));
     const rows = originals.map((document, n) => row(`canonical-${n}`, 24 - n, document));
     for (const search of [
       "?sort[pump.battery.percent]=1&count=7", "?sort[tuple]=1&count=8",
@@ -249,13 +251,13 @@ describe("bounded query-field device candidate representations", () => {
       "?find[unrecognized][$unknown]=1&sort[bad$field]=1&count=5",
     ]) {
       const query = new LegacyDeviceStatusQuery(search);
-      const expected = filterDocuments(originals, url(search), 10).map(document =>
+      const expected = filterDocuments(originals.filter(doc => doc.isValid !== false), url(search), 10).map(document =>
         `canonical-${Number((document._id as string).slice("public-".length))}`);
       expect(query.selectCandidateRows(rows.map(item => query.projectCandidate(item))).map(item => item.id), search)
         .toEqual(expected);
     }
     expect(new LegacyDeviceStatusQuery("?find[pump.a]=1&sort[device]=1&sort[created_at]=-1&sort[tuple]=invalid")
-      .projectionFields).toEqual(["created_at", "device", "pump.a"]);
+      .projectionFields).toEqual(["created_at", "device", "isValid", "pump.a"]);
   });
 
   it("returns original cold rows and projected warm rows without retaining mutable aliases", () => {
@@ -317,13 +319,13 @@ describe("bounded query-field device candidate representations", () => {
     expect(early.selectCandidateRows(cache.readProjected(early.projectionFields, 5000, load, true))).toHaveLength(1);
     expect(visited).toBe(1);
     expect(closed).toBe(1);
-    expect(cache.peekProjected(["a"], 5000)).toBeUndefined();
+    expect(cache.peekProjected(early.projectionFields, 5000)).toBeUndefined();
     visited = 0;
     const sorted = new LegacyDeviceStatusQuery("?sort[a]=1&count=1");
     expect(sorted.selectCandidateRows(cache.readProjected(sorted.projectionFields, 5000, load, true))).toHaveLength(1);
     expect(visited).toBe(5000);
     expect(closed).toBe(2);
-    expect(cache.peekProjected(["a"], 5000)).toHaveLength(5000);
+    expect(cache.peekProjected(sorted.projectionFields, 5000)).toHaveLength(5000);
     const small = new LegacyDeviceStatusCandidateCache();
     [...small.readProjected(["a"], 5000, () => [row("only", 1)])];
     expect(small.peekProjected(["a"], 5000)).toHaveLength(1);

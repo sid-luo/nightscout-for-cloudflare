@@ -7,17 +7,17 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 
 const REPO_ROOT = new URL("..", import.meta.url).pathname;
-const LOCKED_COMMIT = "92d0834219aa771b5837dbcbf1baeb839a200cf6";
+const LOCKED_COMMIT = "c6a0d8ed65637bc90d3090e6e7a0f752041c57fd";
 const LOCKED_FILES = new Map([
-  ["vendor/nightscout/lib/authorization/storage.js", "035f43cf90b1c6bfda176c098a278c2fb84b5b3d47ed55888face5dfb8fa81d5"],
-  ["vendor/nightscout/lib/authorization/index.js", "aad771fc9f72edba6bc05916beada477a41775cb1cb88ec48495e52413348e22"],
-  ["vendor/nightscout/lib/authorization/endpoints.js", "d6554af412833b0e3bf689dd0a6ea43a18b7ef8d4af9443dee8fda05c5c0d32a"],
-  ["vendor/nightscout/lib/authorization/delaylist.js", "532ac0827177912e4cb06c003869affceb97216bc4a583f1cb2cc0bc4438f80b"],
+  ["vendor/nightscout/lib/authorization/storage.js", "da557d18d42aae95155ca048eb16eb95f9669600310254334a07b1200f23d77c"],
+  ["vendor/nightscout/lib/authorization/index.js", "499a9cdc93f4751855fe2e792c8aa5faf1d6486b83d6bc4f6947afcd006768a9"],
+  ["vendor/nightscout/lib/authorization/endpoints.js", "d47b884ffc957f7e0a61c93912e4edc5f311cd7ed73c9882deaadebfc1903863"],
+  ["vendor/nightscout/lib/authorization/delaylist.js", "8b75145622e88e8d46830b5fc26c9fef3cb12d2c6e3b66a49069412415d6c3fe"],
   ["vendor/nightscout/lib/api/verifyauth.js", "adb5b9edbce174fd02c3431fdf9d386270e286662bb80db1f673f6e6e349ff73"],
   ["vendor/nightscout/lib/server/enclave.js", "3c0c512e595a7a1cb24a1d109238459e9f1aa2a00fd0dc977db439367bfff13d"],
-  ["vendor/nightscout/tests/api.security.test.js", "ccb58765fb0ad38e9b0ada9e6722b37a7c116d3b926c1749a9fe74c24436df25"],
+  ["vendor/nightscout/tests/api.security.test.js", "aec17e17420f956fff0359861be1e96ccce6b3cfa56fafc0e23c02474f198a13"],
   ["vendor/nightscout/tests/api.verifyauth.test.js", "d54c3042c51b28a52deb12e16b1e829a241a820755c6620845ddf7c6205f769d"],
-  ["vendor/nightscout/tests/hashauth.modern.test.js", "2cd8e69fa0a86e7e7a9cab21432dad36a6baab83e551af4fe66259bbee1531c2"],
+  ["vendor/nightscout/tests/hashauth.modern.test.js", "2fbf957c778b87ee542076f59fe25a033b9200160c4d31a71381f95db830f341"],
   ["vendor/nightscout/tests/identity-matrix.test.js", "f1189c3e7673ab3db5af85ef45be429f2867cfe2d1e09f9751e52f8b927c3215"],
   ["vendor/nightscout/tests/security.test.js", "6bc8a191c39116915a36dc818b93dd772ce03c190bc26fcb665fff14e8613e61"],
   ["vendor/nightscout/tests/verifyauth.test.js", "715dc67da0ed94ecf3cea629cf7b42f7a545a6d25323e0d28dfe8a8a888da003"],
@@ -34,31 +34,7 @@ function sha1(value) {
 function loadLockedStorage() {
   const module = { exports: {} };
   const upstreamRequire = createRequire(join(REPO_ROOT, "vendor/nightscout/package.json"));
-  const lodash = {
-    last(values) {
-      return values.at(-1);
-    },
-    find(values, predicate) {
-      if (typeof predicate === "function") return values.find(predicate);
-      return values.find((value) => Object.entries(predicate).every(
-        ([key, expected]) => value[key] === expected,
-      ));
-    },
-  };
-  const require = (specifier) => {
-    if (specifier === "lodash") return lodash;
-    if (specifier === "crypto" || specifier === "node:crypto") return { createHash };
-    if (specifier === "../utils") return () => upstreamRequire("./lib/utils")({
-      moment: upstreamRequire("moment-timezone"), settings: {}, language: { translate: (text) => text },
-    });
-    if (specifier === "shiro-trie") return { new: () => ({ add() {} }) };
-    if (specifier === "mongodb") return { ObjectId: class ObjectId {} };
-    if (specifier === "../storage/run-with-callback") {
-      return (operation) => operation();
-    }
-    if (specifier === "../server/query") return () => ({});
-    throw new Error(`unexpected locked storage dependency: ${specifier}`);
-  };
+  const require = createRequire(join(REPO_ROOT, "vendor/nightscout/lib/authorization/storage.js"));
   vm.runInNewContext(
     `(function (require, module, exports) {\n${source("vendor/nightscout/lib/authorization/storage.js")}\n})(require, module, module.exports);`,
     { require, module },
@@ -67,7 +43,8 @@ function loadLockedStorage() {
   const init = module.exports;
   return init(
     { authentication_collections_prefix: "", enclave: {} },
-    { store: { collection: () => ({}) } },
+    { moment: upstreamRequire("moment-timezone"), settings: {}, language: { translate: (text) => text },
+      store: { collection: () => ({}) } },
   );
 }
 
@@ -86,36 +63,23 @@ function lockedJavascriptFiles(relativeDirectory) {
 
 function loadLockedDelayList(now) {
   const module = { exports: {} };
-  const require = (specifier) => {
-    if (specifier === "lodash") {
-      return {
-        get(value, path, fallback) {
-          const found = path.split(".").reduce(
-            (current, key) => current == null ? undefined : current[key],
-            value,
-          );
-          return found === undefined ? fallback : found;
-        },
-      };
-    }
-    throw new Error(`unexpected locked delay-list dependency: ${specifier}`);
-  };
+  const require = createRequire(join(REPO_ROOT, "vendor/nightscout/lib/authorization/delaylist.js"));
   vm.runInNewContext(
     `(function (require, module, exports) {\n${source("vendor/nightscout/lib/authorization/delaylist.js")}\n})(require, module, module.exports);`,
     {
       require,
       module,
       Date: { now: () => now.value },
-      setTimeout: () => 0,
+      setInterval: () => ({ unref() {} }),
     },
     { filename: "vendor/nightscout/lib/authorization/delaylist.js" },
   );
-  return module.exports({ settings: { authFailDelay: 50 } });
+  return module.exports({ trustProxy: false, settings: { authFailDelay: 50 } });
 }
 
-test("authorization audit is pinned to the exact v15.0.8 commit and source/test bytes", () => {
+test("authorization audit is pinned to the exact v15.0.9 commit and source/test bytes", () => {
   const manifest = JSON.parse(source("upstream/manifest.json"));
-  assert.equal(manifest.release, "v15.0.8");
+  assert.equal(manifest.release, "v15.0.9");
   assert.equal(manifest.commit, LOCKED_COMMIT);
   for (const [relativePath, expected] of LOCKED_FILES) {
     const actual = createHash("sha256").update(source(relativePath)).digest("hex");
@@ -173,8 +137,8 @@ test("locked sources retain request priority, body deletion, hash case, and muta
   assert.match(authorization, /delete req\.body\.secret/);
   assert.ok(authorization.indexOf("authorizeAdminSecret(data.api_secret)") < authorization.indexOf("verifyJWT(data.token)"));
   assert.match(enclave, /keyValue\.toLowerCase\(\) == secrets\[apiKeySHA1\] \|\| keyValue == secrets\[apiKeySHA512\]/);
-  assert.match(storage, /hasOwnProperty\.call\(obj, 'created_at'\)/);
-  assert.match(storage, /if \(!obj\.created_at\)/);
+  assert.match(storage, /hasOwnProperty\.call\(doc, 'created_at'\)/);
+  assert.match(storage, /if \(!doc\.created_at\)/);
   assert.match(verifyauth, /permissions: result\.defaults \? 'DEFAULT' : 'ROLE'/);
   assert.match(verifyauth, /rolefound: result\.subject \? 'FOUND' : 'NOTFOUND'/);
 });
@@ -182,7 +146,7 @@ test("locked sources retain request priority, body deletion, hash case, and muta
 test("Worker seenPermissions is exactly generated from locked static isPermitted guards", () => {
   const locked = new Set();
   for (const relativePath of lockedJavascriptFiles("vendor/nightscout/lib")) {
-    for (const match of source(relativePath).matchAll(/\.isPermitted\(\s*['"]([^'"]+)['"]/g)) {
+    for (const match of source(relativePath).matchAll(/\.isPermitted\(\s*['"]([^'"]+)['"]\s*\)/g)) {
       locked.add(match[1]);
     }
   }
@@ -199,16 +163,18 @@ test("Worker seenPermissions is exactly generated from locked static isPermitted
 test("locked delay-list accumulates failures, resets elapsed entries, and clears success", () => {
   const now = { value: 1_000 };
   const delayList = loadLockedDelayList(now);
-  assert.equal(delayList.shouldDelayRequest("198.51.100.1"), false);
-  delayList.addFailedRequest("198.51.100.1");
-  assert.equal(delayList.shouldDelayRequest("198.51.100.1"), 50);
+  const keys = delayList.keysFor({ ip: "198.51.100.1", token: "synthetic-test-token" });
+  assert.equal(keys.length, 2);
+  assert.equal(delayList.shouldDelayRequest(keys), false);
+  delayList.addFailedRequest(keys);
+  assert.equal(delayList.shouldDelayRequest(keys), 50);
   now.value = 1_025;
-  delayList.addFailedRequest("198.51.100.1");
-  assert.equal(delayList.shouldDelayRequest("198.51.100.1"), 75);
+  delayList.addFailedRequest(keys);
+  assert.equal(delayList.shouldDelayRequest(keys), 75);
   now.value = 1_100;
-  assert.equal(delayList.shouldDelayRequest("198.51.100.1"), false);
-  delayList.addFailedRequest("198.51.100.1");
-  assert.equal(delayList.shouldDelayRequest("198.51.100.1"), 50);
-  delayList.requestSucceeded("198.51.100.1");
-  assert.equal(delayList.shouldDelayRequest("198.51.100.1"), false);
+  assert.equal(delayList.shouldDelayRequest(keys), false);
+  delayList.addFailedRequest(keys);
+  assert.equal(delayList.shouldDelayRequest(keys), 50);
+  delayList.requestSucceeded(keys);
+  assert.equal(delayList.shouldDelayRequest(keys), false);
 });

@@ -1,10 +1,10 @@
 import {
   createNightscoutSettings,
+  normalizeNightscoutThresholds,
   NIGHTSCOUT_DEFAULT_FEATURES as DEFAULT_FEATURES,
   NIGHTSCOUT_DEFAULT_THRESHOLDS as DEFAULT_THRESHOLDS,
 } from "./settings";
 
-const MMOL_TO_MGDL = 18.01559;
 const MAX_AUTH_FAIL_DELAY_MS = 60_000;
 export const CLOUDFLARE_FREE_SQLITE_DO_MAX_MIB = 1_000_000_000 / (1024 * 1024);
 
@@ -443,27 +443,7 @@ function configuredThresholds(
     bgLow: lockedThresholdNumber(values[3], DEFAULT_THRESHOLDS.bgLow),
   };
 
-  // Locked settings.js accepts mmol thresholds, but keeps legacy mg/dl values
-  // when bgHigh is already above the mmol range.
-  if (units === "mmol" && thresholds.bgHigh < 50) {
-    thresholds.bgHigh = Math.round(thresholds.bgHigh * MMOL_TO_MGDL);
-    thresholds.bgTargetTop = Math.round(thresholds.bgTargetTop * MMOL_TO_MGDL);
-    thresholds.bgTargetBottom = Math.round(thresholds.bgTargetBottom * MMOL_TO_MGDL);
-    thresholds.bgLow = Math.round(thresholds.bgLow * MMOL_TO_MGDL);
-  }
-  if (thresholds.bgTargetBottom >= thresholds.bgTargetTop) {
-    thresholds.bgTargetBottom = thresholds.bgTargetTop - 1;
-  }
-  if (thresholds.bgTargetTop <= thresholds.bgTargetBottom) {
-    thresholds.bgTargetTop = thresholds.bgTargetBottom + 1;
-  }
-  if (thresholds.bgLow >= thresholds.bgTargetBottom) {
-    thresholds.bgLow = thresholds.bgTargetBottom - 1;
-  }
-  if (thresholds.bgHigh <= thresholds.bgTargetTop) {
-    thresholds.bgHigh = thresholds.bgTargetTop + 1;
-  }
-  return thresholds;
+  return normalizeNightscoutThresholds(thresholds, units === "mmol");
 }
 
 export function tenantStatusSettings(
@@ -566,13 +546,10 @@ function nightscoutSettings(
     }
     const configuredSetting = overrides.settingEnvironment?.[name];
     if (configuredSetting !== undefined) return configuredSetting;
-    if (thresholds === undefined) return undefined;
-    if (name === "BG_HIGH") return thresholds.bgHigh;
-    if (name === "BG_TARGET_TOP") return thresholds.bgTargetTop;
-    if (name === "BG_TARGET_BOTTOM") return thresholds.bgTargetBottom;
-    if (name === "BG_LOW") return thresholds.bgLow;
     return undefined;
   });
+  // Tenant overrides are already expressed in mg/dl, including values below 30.
+  if (thresholds !== undefined) Object.assign(settings.thresholds, thresholds);
   settings.authDefaultRoles = authDefaultRoles;
   if (overrides.enable !== undefined) settings.enable = [...overrides.enable];
 
@@ -598,7 +575,7 @@ export function nightscoutStatus(
   return {
     status: "ok",
     name: "Nightscout",
-    version: "15.0.8",
+    version: "15.0.9",
     serverTime: now.toISOString(),
     serverTimeEpoch: now.getTime(),
     apiEnabled: true,
@@ -622,7 +599,7 @@ export function nightscoutWebsocketStatus(
   const websocketStatus: Record<string, unknown> = {
     status: "ok",
     name: "Nightscout",
-    version: "15.0.8",
+    version: "15.0.9",
     versionNum: 150007,
     serverTime: now.toISOString(),
     apiEnabled: true,

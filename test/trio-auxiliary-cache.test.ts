@@ -44,6 +44,37 @@ function verifyAgainstSql(internal: Internals, at: number, frame = false): Snaps
 }
 
 describe("Trio auxiliary snapshot query reuse", () => {
+  it("omits tombstones before selecting the newest profile switch, food and profile", async () => {
+    const stub = env.ENTRY_STORE.getByName(`live-snapshot-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, (instance: EntryStore, state) => {
+      const repository = new SqliteDocumentRepository(state.storage);
+      const internal = instance as unknown as Internals;
+      const now = Date.now();
+      for (const [sequence, isValid] of [[1, true], [2, false]] as const) {
+        const at = now - (3 - sequence) * 1000;
+        repository.createLegacyDocument("treatments", {
+          ...treatment(sequence, at, "Profile Switch"), profile: `P${sequence}`, duration: 0, isValid,
+        });
+        repository.createLegacyDocument("food", { _id: id(sequence), name: `F${sequence}`, carbs: 10, isValid });
+        repository.createLegacyDocument("profile", {
+          _id: id(sequence), startDate: new Date(at).toISOString(), defaultProfile: `P${sequence}`,
+          store: { [`P${sequence}`]: {} }, isValid,
+        });
+      }
+      // Seeding directly bypasses the production invalidation callback.
+      for (const cache of Object.values(internal.realtimeAuxiliaryQueries)) cache.clear();
+      internal.recentTreatmentQueries.clear();
+      internal.activeProfileSwitchCache = undefined;
+      for (const frame of [false, true]) {
+        const snapshot = internal.realtimeSnapshot(now, frame, "ddata");
+        for (const key of ["profiles", "food", "treatments"] as const) {
+          expect(snapshot[key].map(row => row._id), key).toEqual([id(1)]);
+        }
+      }
+      expect(internal.activeProfileFromSwitch(now)).toBe("P1");
+    });
+  });
+
   it("preserves populated histories, newest-1000 selection, moving windows and explicit frames", async () => {
     const stub = env.ENTRY_STORE.getByName(`trio-aux-history-${crypto.randomUUID()}`);
     const now = Date.now();

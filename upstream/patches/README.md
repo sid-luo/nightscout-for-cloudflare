@@ -1,6 +1,6 @@
 # Local changes to the locked Nightscout snapshot
 
-The baseline remains Nightscout v15.0.8 at the commit and archive digest in
+The baseline remains Nightscout v15.0.9 at the commit and archive digest in
 `upstream/manifest.json`. These patches are already applied to the checked-in
 vendor source; the build must not apply them a second time. Keep the patches
 alongside their source changes so the deviation from the baseline is reviewable.

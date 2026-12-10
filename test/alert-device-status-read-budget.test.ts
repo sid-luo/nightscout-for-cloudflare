@@ -176,8 +176,10 @@ describe("automatic DeviceStatus alert read budget", () => {
       try { expect(JSON.parse(await create("failed", at - 10))).toMatchObject({ ok: false }); }
       finally { internal.realtime.recordApi3StorageMutationInTransaction = old; }
       verify();
-      expect((await instance.api3DeleteDocument("devicestatus", "recent", true, null)).deleted).toBe(true);
+      expect((await instance.api3DeleteDocument("devicestatus", "recent", false, null)).deleted).toBe(true);
       verify();
+      expect(internal.automaticNotificationData(at, internal.resolvedAutomaticNotificationRuntime(at)).devicestatus)
+        .not.toContainEqual(expect.objectContaining({ identifier: "recent" }));
       expect(JSON.parse(await instance.api3ReplaceDocument("devicestatus", "future", JSON.stringify({
         identifier: "future", date: at + MINUTE, utcOffset: 0, app: "synthetic", pump: {},
       }), JSON.stringify(options)))).toMatchObject({ ok: true });

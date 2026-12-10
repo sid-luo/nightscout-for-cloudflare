@@ -1,9 +1,9 @@
 {
   "name": "nscf",
-  "version": "2026.12.2-beta",
-  "nscfVersion": "20261202-beta",
+  "version": "2026.12.11-beta",
+  "nscfVersion": "20261211-beta",
   "private": true,
-  "description": "NSCF — an independent, unofficial Nightscout v15.0.8 port for Cloudflare Workers",
+  "description": "NSCF — an independent, unofficial Nightscout v15.0.9 port for Cloudflare Workers",
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",

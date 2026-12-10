@@ -832,7 +832,7 @@ export class SqliteRealtimeSessionRepository {
       .map((row) => row.sid);
   }
 
-  connectAlarmNamespace(sid: string, now: number): string | null {
+  connectAlarmNamespace(sid: string, now: number, readAllowed: boolean): string | null {
     this.requireSession(sid);
     const existing = this.storage.sql
       .exec<SidRow>(
@@ -843,11 +843,12 @@ export class SqliteRealtimeSessionRepository {
     if (existing !== undefined) return null;
     const socketSid = randomSessionId();
     this.storage.sql.exec(
-      `INSERT INTO realtime_alarm_connections (sid, socket_sid, connected_at)
-       VALUES (?, ?, ?)`,
+      `INSERT INTO realtime_alarm_connections (sid, socket_sid, connected_at, read_allowed)
+       VALUES (?, ?, ?, ?)`,
       sid,
       socketSid,
       now,
+      readAllowed ? 1 : 0,
     );
     return socketSid;
   }
@@ -908,7 +909,7 @@ export class SqliteRealtimeSessionRepository {
         `SELECT session.sid AS sid
          FROM realtime_alarm_connections AS connection
          INNER JOIN realtime_sessions AS session ON session.sid = connection.sid
-         WHERE (
+         WHERE connection.read_allowed = 1 AND (
            (
              session.transport = 'polling'
              AND session.last_seen_at > ?

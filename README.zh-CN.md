@@ -18,11 +18,11 @@ Cloudflare，无需单独租用服务器或 MongoDB 服务。
 这是独立的非官方移植版，不是 Nightscout 官方发布。
 实际费用取决于 Cloudflare 套餐和用量。
 
-Nightscout for Cloudflare 版本：**20261202-beta**
+Nightscout for Cloudflare 版本：**20261211-beta**
 
-本分支为 **20261202-beta** 测试版源码，支持通过 v1 和 v2 Entries API 批量补传更多血糖记录。
+本分支为 **20261211-beta** 测试版源码，基于 12 月 2 日 beta 及随后四轮配额修复，已同步 Nightscout 15.0.9 前端。
 
-Nightscout 上游版本：**15.0.8**
+Nightscout 上游版本：**15.0.9**
 
 ## 视频教程
 
@@ -41,7 +41,11 @@ Nightscout 是一个伟大的项目。作为多年的用户，我希望更多人
 - 在 Admin Tools 中预览、清理血糖、治疗和设备状态记录，管理 Profile。
 - 按需启用数据来源与 Webhook；新增接入默认关闭，真实第三方兼容范围仍在验证。
 
-## 20261202-beta 更新内容
+## 20261211-beta 更新内容
+
+本地测试版采用 15.0.9 官方前端和 API 契约清单。验证范围见[兼容性记录](docs/UPSTREAM_COMPATIBILITY.md)。
+
+### 继承的 12 月 2 日 beta 改动
 
 - v1 和 v2 血糖上传单次默认最多 10,000 条。可在 Cloudflare 添加普通文本变量 `ENTRIES_MAX_BATCH_SIZE` 调整条数。详见[血糖批量上传配置](docs/CONFIGURATION.zh-CN.md#血糖批量上传)。
 
@@ -54,7 +58,7 @@ Nightscout 是一个伟大的项目。作为多年的用户，我希望更多人
 - Cloudflare 对象休眠后继续复用设备状态查询和告警输入，减少客户端轮询时重复读取历史记录。
 - 上传、修改和删除后保持结果及时更新，保留筛选、排序、分页和事务回滚行为。
 - 默认关闭的脱敏诊断补充冷启动、告警、实时连接及后台任务的开销归因。
-- 项目版本改用日期命名，上游 Nightscout 版本仍为 **15.0.8**。
+- 项目版本改用日期命名，当时的上游 Nightscout 版本为 **15.0.8**。
 
 完整更新历史、测试结果和发布进度见[更新日志](CHANGELOG.zh-CN.md)。
 
@@ -83,8 +87,8 @@ Nightscout 是一个伟大的项目。作为多年的用户，我希望更多人
 Nightscout for Cloudflare 是 Nightscout 的独立、非官方 Cloudflare
 移植版本。Nightscout 上游版本和移植版本使用各自独立的版本号：
 
-- Nightscout 上游版本：**15.0.8**
-- Nightscout for Cloudflare 版本：**20261202-beta**
+- Nightscout 上游版本：**15.0.9**
+- Nightscout for Cloudflare 版本：**20261211-beta**
 
 原版 Admin Tools 的对应功能仍然保留，但本项目使用 SQLite Durable Objects
 存储数据，而不是 MongoDB。因此，页面中的部分名称会调整为与实际存储方式无关

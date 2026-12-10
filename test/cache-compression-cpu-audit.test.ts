@@ -121,7 +121,7 @@ describe("actual workerd treatment-window codec CPU diagnostic", () => {
             // production binding cannot support this comparison: stop, do not
             // silently report two runs of the same packing configuration.
             expect(packCalls, "CODEC_SPY_NOT_INTERCEPTED: stop this comparison").toBeGreaterThanOrEqual(ROWS);
-            expect(compressionAttempts, "normal mixed Notes never reach the 128-unit compression gate").toBe(0);
+            expect(compressionAttempts, "a complete mixed Note window fits raw and never requests compression").toBe(0);
             expect(compressedRows).toBe(0);
             const coldCodec = { packCalls, compressionAttempts, compressedRows, unpackCalls, inflateCalls };
             packCalls = compressionAttempts = compressedRows = unpackCalls = inflateCalls = 0;
@@ -143,15 +143,14 @@ describe("actual workerd treatment-window codec CPU diagnostic", () => {
             const [key, entry] = window!;
             const metadataBytes = 256 + 2 * key.length;
             const rawRowBytes = rawRows.reduce((sum, row) => sum + originalPack(row, false)!.bytes, 0);
-            const packedRows = rawRows.map(row => originalPack(row));
-            const packedRowBytes = packedRows.reduce((sum, row) => sum + row!.bytes, 0);
-            const dictionaryBytes = packedRows.some(row => row!.compressedBody !== undefined) ? codec.PACKED_SQL_ROW_SHARED_BYTES : 0;
             const rawWindowBytes = metadataBytes + rawRowBytes;
-            const packedWindowBytes = metadataBytes + packedRowBytes + dictionaryBytes;
             expect(rawWindowBytes).toBeLessThanOrEqual(CAP);
+            const dictionaryBytes = entry.rows.some(row => row.compressedBody !== undefined) ? codec.PACKED_SQL_ROW_SHARED_BYTES : 0;
+            const packedRowBytes = entry.rows.reduce((sum, row) => sum + row.bytes, 0);
+            const packedWindowBytes = metadataBytes + packedRowBytes + dictionaryBytes;
             expect(dictionaryBytes).toBe(0);
-            expect(packedWindowBytes).toBe(rawWindowBytes);
-            expect(entry.bytes).toBe(mode === "current" ? packedWindowBytes : rawWindowBytes);
+            expect(entry.bytes).toBe(packedWindowBytes);
+            expect(entry.bytes).toBe(rawWindowBytes);
             const warmSql = executed.filter(item => item.phase === "warm");
             const warmWindowSql = warmSql.filter(item => item.sql.includes("collection = 'treatments'") && item.sql.includes("LIMIT 1000"));
             expect(warmWindowSql).toHaveLength(0);

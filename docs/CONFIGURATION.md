@@ -90,6 +90,12 @@ with no next-page header, which a client can mistake for the end of history.
 
 The page follows the stored modification time and can resume within a single millisecond. The fields requested for the body do not change its time headers. This endpoint reads the current collection. Legacy v1 uploads use their sample time, so finding newly imported v1 readings older than an already consumed page requires querying that earlier interval again.
 
+## Legacy history reads in 20261211-beta
+
+Both compatibility switches default to enabled. `API_V1_COUNT_LEADING_NUMBER` accepts the legacy form `count=10?…` on reads. `API_V1_COUNT_ZERO_WINDOW` makes `count=0` use the endpoint default, or request the complete window when the same date field has both a lower and an upper bound. Set either variable to `false` to disable that behavior.
+
+On endpoints that use these windows, the beta returns up to 1,000 matches and inspects up to 5,000 candidates. A lower configured Entries maximum still applies. A 413 response asks the client to narrow the date range or page through v3. Ordinary positive counts keep their endpoint limits. A v3 `limit` must be a positive decimal integer within the configured ceiling.
+
 ## Default display and basic behavior
 
 | Variable | Default | Accepted value or format | Purpose |

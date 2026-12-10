@@ -142,6 +142,13 @@ describe("locked Nightscout settings module", () => {
     expect(settings.alarmTypes).toEqual(["simple"]);
   });
 
+  it("converts mixed-unit thresholds independently", () => {
+    const settings = createNightscoutSettings();
+    const values: Record<string, string> = { UNITS: "mmol", BG_TARGET_BOTTOM: "4,4", BG_LOW: "30" };
+    settings.eachSettingAsEnv((name) => values[name]);
+    expect(settings.thresholds).toEqual({ bgHigh: 260, bgTargetTop: 180, bgTargetBottom: 79, bgLow: 30 });
+  });
+
   it("default to predict if no thresholds are set", () => {
     const settings = createNightscoutSettings();
     settings.eachSettingAsEnv(() => undefined);

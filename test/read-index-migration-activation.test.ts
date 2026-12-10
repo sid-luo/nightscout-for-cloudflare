@@ -104,6 +104,41 @@ function expectNoCoreBackfill(statements: string[]): void {
 }
 
 describe("optional v31 read indexes through EntryStore activation", () => {
+  it("rearms the urgent deadline for a reservoir already older than the previous warning", async () => {
+    const stub = env.ENTRY_STORE.getByName(`iage-v35-activation-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, async (instance: EntryStore, state) => {
+      const sql = state.storage.sql;
+      const internal = instance as unknown as {
+        env: Record<string, string | undefined>;
+        processDueBackgroundTasks(now: number): Promise<void>;
+      };
+      const original = { ENABLE: internal.env.ENABLE, DISABLE: internal.env.DISABLE, IAGE_ENABLE_ALERTS: internal.env.IAGE_ENABLE_ALERTS };
+      try {
+        Object.assign(internal.env, { ENABLE: "iage", IAGE_ENABLE_ALERTS: "true",
+          DISABLE: "ar2 simplealarms errorcodes treatmentnotify timeago upbat pump openaps xdripjs loop bwp cage sage bage dbsize" });
+        const now = Date.now();
+        const date = now - 71 * 3600_000;
+        expect(new SqliteDocumentRepository(state.storage).createDocumentForApi3("treatments", {
+          identifier: "reservoir", app: "synthetic", utcOffset: 0, date,
+          created_at: new Date(date).toISOString(), eventType: "Insulin Change",
+        }, OPTIONS)).toMatchObject({ ok: true });
+        sql.exec("DELETE FROM background_tasks");
+        sql.exec("DELETE FROM _sql_schema_migrations WHERE id IN (35, ?)", ENTRY_STORE_ACTIVATION_SEAL);
+        sql.exec("INSERT OR IGNORE INTO _sql_schema_migrations(id) VALUES(34)");
+        initialize(instance);
+        const readDeadline = () => sql.exec<{due_at: number}>(
+          "SELECT due_at FROM background_tasks WHERE kind='plugin-notifications'",
+        ).one().due_at;
+        const due = readDeadline();
+        expect(due).toBeLessThanOrEqual(Date.now());
+        await internal.processDueBackgroundTasks(due);
+        expect(readDeadline()).toBe(date + 72 * 3600_000);
+      } finally {
+        Object.assign(internal.env, original);
+      }
+    });
+  });
+
   it("upgrades sealed v30 without old marker 28, preserving all history and baseline across eviction", async () => {
     const stub = env.ENTRY_STORE.getByName(`read-index-v31-activation-${crypto.randomUUID()}`);
     const expected = await runInDurableObject(stub, (instance: EntryStore, state) => {
@@ -114,8 +149,8 @@ describe("optional v31 read indexes through EntryStore activation", () => {
       const work = measure(sql, () => initialize(instance));
       expectNoCoreBackfill(work.queries.map(query => query.statement));
       expect(indexes(sql)).toEqual(INDEX_NAMES);
-      expect(markers(sql)).toEqual([30, 31, 33, ENTRY_STORE_ACTIVATION_SEAL]);
-      expect(ENTRY_STORE_ACTIVATION_SEAL).toBe(34);
+      expect(markers(sql)).toEqual([30, 31, 33, 35, ENTRY_STORE_ACTIVATION_SEAL]);
+      expect(ENTRY_STORE_ACTIVATION_SEAL).toBe(36);
       expect(entryStoreSchemaIsActivationReady(sql)).toBe(true);
       expect(entryStoreSchemaSupportsReadOnly(sql)).toBe(true);
       expect(preservedState(sql)).toBe(before);
@@ -162,7 +197,7 @@ describe("optional v31 read indexes through EntryStore activation", () => {
       sql.exec("DROP TRIGGER fail_cold_index_marker");
       const recovery = measure(sql, () => initialize(instance));
       expectNoCoreBackfill(recovery.queries.map(query => query.statement));
-      expect(markers(sql)).toEqual([31, 32, 33, ENTRY_STORE_ACTIVATION_SEAL]);
+      expect(markers(sql)).toEqual([31, 32, 33, 35, ENTRY_STORE_ACTIVATION_SEAL]);
       expect(entryStoreSchemaIsActivationReady(sql)).toBe(true);
       expect(preservedState(sql)).toBe(before);
     });
@@ -189,7 +224,7 @@ describe("optional v31 read indexes through EntryStore activation", () => {
       sql.exec("DROP TRIGGER fail_read_index_marker");
       initialize(instance);
       expect(indexes(sql)).toEqual(INDEX_NAMES);
-      expect(markers(sql)).toEqual([30, 31, 33, ENTRY_STORE_ACTIVATION_SEAL]);
+      expect(markers(sql)).toEqual([30, 31, 33, 35, ENTRY_STORE_ACTIVATION_SEAL]);
       expect(entryStoreSchemaIsActivationReady(sql)).toBe(true);
       expect(preservedState(sql)).toBe(before);
     });
@@ -206,14 +241,14 @@ describe("optional v31 read indexes through EntryStore activation", () => {
         WHEN NEW.id = ${ENTRY_STORE_ACTIVATION_SEAL} BEGIN SELECT RAISE(ABORT, 'synthetic read-index seal failure'); END`);
       expect(() => initialize(instance)).toThrow("synthetic read-index seal failure");
       expect(indexes(sql)).toEqual(INDEX_NAMES);
-      expect(markers(sql)).toEqual([30, 31, 33]);
+      expect(markers(sql)).toEqual([30, 31, 33, 35]);
       expect(entryStoreSchemaIsActivationReady(sql)).toBe(false);
       expect(preservedState(sql)).toBe(before);
       sql.exec("DROP TRIGGER fail_read_index_seal");
       const retry = measure(sql, () => initialize(instance));
       expectNoCoreBackfill(retry.queries.map(query => query.statement));
       expect(retry.queries.some(query => /\b(?:CREATE|DROP) INDEX\b/i.test(query.statement))).toBe(false);
-      expect(markers(sql)).toEqual([30, 31, 33, ENTRY_STORE_ACTIVATION_SEAL]);
+      expect(markers(sql)).toEqual([30, 31, 33, 35, ENTRY_STORE_ACTIVATION_SEAL]);
       expect(entryStoreSchemaIsActivationReady(sql)).toBe(true);
       expect(preservedState(sql)).toBe(before);
     });
@@ -242,7 +277,7 @@ describe("optional v31 read indexes through EntryStore activation", () => {
       expect(sql.exec("SELECT * FROM treatment_read_side_keys").toArray()).toEqual([]);
       expect(sql.exec<{ read_complete: number }>("SELECT read_complete FROM treatment_read_side_state").one().read_complete).toBe(0);
       expect(indexes(sql)).toEqual([]);
-      expect(markers(sql)).toEqual([30, 31, 33, ENTRY_STORE_ACTIVATION_SEAL]);
+      expect(markers(sql)).toEqual([30, 31, 33, 35, ENTRY_STORE_ACTIVATION_SEAL]);
       expect(entryStoreSchemaIsActivationReady(sql)).toBe(true);
       expect(entryStoreSchemaSupportsReadOnly(sql)).toBe(true);
       expect(preservedState(sql)).toBe(before);
@@ -259,7 +294,7 @@ describe("optional v31 read indexes through EntryStore activation", () => {
         { field: "eventType", operator: "eq", value: "Sensor Change" },
       ] }).map(document => document.identifier)).toEqual(["after-deferred-index"]);
       expect(indexes(sql)).toEqual([]);
-      expect(markers(sql)).toEqual([30, 31, 33, ENTRY_STORE_ACTIVATION_SEAL]);
+      expect(markers(sql)).toEqual([30, 31, 33, 35, ENTRY_STORE_ACTIVATION_SEAL]);
     });
   }, 30_000);
 });

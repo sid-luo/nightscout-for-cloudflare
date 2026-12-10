@@ -42,6 +42,17 @@ function store(prefix: string) {
   return env.ENTRY_STORE.getByName(`${prefix}-${crypto.randomUUID()}`);
 }
 
+// Model pre-15.0.9 persisted rows without either server-owned timestamp.
+async function removeStoredServerDates(stub: ReturnType<typeof store>, id: string) {
+  await runInDurableObject(stub, (_instance, { storage }) => {
+    storage.sql.exec(`UPDATE documents SET body = json_remove(body, '$.srvCreated', '$.srvModified'),
+      srv_created = NULL, srv_modified = NULL, effective_modified = sort_time
+      WHERE collection = 'treatments' AND id = ?`, id);
+    storage.sql.exec(`UPDATE document_changes SET body = json_remove(body, '$.srvCreated', '$.srvModified'),
+      srv_created = NULL, srv_modified = NULL WHERE collection = 'treatments' AND id = ?`, id);
+  });
+}
+
 function treatment(identifier: string, createdAt: string, extra = {}) {
   return {
     identifier,
@@ -294,6 +305,10 @@ describe("SQLite collection contract v4", () => {
       created_at: "2026-01-03T07:00:00.000-05:00",
       utcOffset: -300,
     };
+    delete oldOffsetDocument.srvCreated;
+    delete oldOffsetDocument.srvModified;
+    await removeStoredServerDates(stub, id);
+    await removeStoredServerDates(stub, offsetId);
     const oldOffsetBody = JSON.stringify(oldOffsetDocument);
     const oldOffsetFallback = JSON.stringify([
       "2026-01-03T07:00:00.000-05:00",
@@ -304,7 +319,7 @@ describe("SQLite collection contract v4", () => {
       state.storage.transactionSync(() => {
         state.storage.sql.exec(
           `INSERT INTO collection_clocks (collection, last_srv_modified)
-           VALUES ('treatments', ?)`,
+           VALUES ('treatments', ?) ON CONFLICT(collection) DO UPDATE SET last_srv_modified = excluded.last_srv_modified`,
           legacyClockHighWater,
         );
         state.storage.sql.exec(
@@ -437,7 +452,7 @@ describe("SQLite collection contract v4", () => {
     const canonicalRetransmission = await upsertTreatment(stub, {
       eventType: "Meal Bolus",
       created_at: "2026-01-03T12:00:00.000Z",
-      carbs: 11,
+      carbs: 10,
     });
     expect(canonicalRetransmission.document._id).toBe(offsetId);
     const api3AfterRepair = await createTreatment(stub, {
@@ -538,6 +553,7 @@ describe("SQLite collection contract v4", () => {
       created_at: pastCreatedAt,
       notes: "past fallback fixture",
     });
+    await removeStoredServerDates(stub, String(past.document._id));
     expect(await stub.treatmentsLastModified()).toBe(Date.parse(pastCreatedAt));
     expect((await stub.deleteTreatment(String(past.document._id), true)).deleted).toBe(true);
 
@@ -547,6 +563,7 @@ describe("SQLite collection contract v4", () => {
       created_at: futureCreatedAt,
       notes: "future fallback fixture",
     });
+    await removeStoredServerDates(stub, String(legacy.document._id));
     expect(await stub.treatmentsLastModified()).toBe(Date.parse(futureCreatedAt));
     expect((await stub.deleteTreatment(String(legacy.document._id), true)).deleted).toBe(true);
     expect(await stub.treatmentsLastModified()).toBeNull();
@@ -643,7 +660,7 @@ describe("SQLite collection contract v4", () => {
       created_at: "2026-03-03T00:00:00.000Z",
       carbs: 11,
     });
-    expect(fallbackUpsert.document._id).toBe(v1ModernId);
+    expect(fallbackUpsert.document._id).not.toBe(v1ModernId);
     const identifierFirst = await upsertTreatment(stub, {
       identifier: "v1-new-identifier",
       eventType: "Carb Correction",
@@ -663,7 +680,7 @@ describe("SQLite collection contract v4", () => {
     const retransmitted = await upsertTreatment(stub, {
       eventType: "Correction Bolus",
       created_at: "2026-03-10T07:00:00.000-05:00",
-      insulin: 1.5,
+      insulin: 1,
     });
     expect(retransmitted.document._id).toBe(first.document._id);
     expect(retransmitted.document).toMatchObject({
@@ -713,6 +730,7 @@ describe("SQLite collection contract v4", () => {
       notes: "replace source",
     });
     const replaceId = String(replaceLegacy.document._id);
+    await removeStoredServerDates(stub, replaceId);
     const replaced = decode<Api3MutationResult>(await stub.replaceTreatment(
       replaceId,
       JSON.stringify({
@@ -745,6 +763,7 @@ describe("SQLite collection contract v4", () => {
       created_at: patchCreatedAt,
       notes: "patch source",
     });
+    await removeStoredServerDates(stub, String(patchLegacy.document._id));
     const patched = await patchTreatment(stub, String(patchLegacy.document._id), {
       srvCreated: patchMillis,
       srvModified: patchMillis,

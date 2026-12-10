@@ -150,14 +150,14 @@ describe("cold sealed activation and SQL-order read audit", () => {
                     "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
                   ],
                   "reads": 4001,
-                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 1000",
+                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 1000",
                 },
                 {
                   "plan": [
                     "SEARCH documents USING INDEX documents_devicestatus_recent (collection=? AND sort_time>?)",
                   ],
                   "reads": 1441,
-                  "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'devicestatus' AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC",
+                  "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'devicestatus' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC",
                 },
                 {
                   "plan": [
@@ -165,7 +165,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                     "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
                   ],
                   "reads": 1002,
-                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.mbg') AS TEXT))) THEN trim(CAST(json_extract(body, '$.mbg') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.mbg') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.mbg') = 'true') ORDER BY sort_time DESC, id ASC LIMIT 1000",
+                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND ((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.mbg') AS TEXT))) THEN trim(CAST(json_extract(body, '$.mbg') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.mbg') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.mbg') = 'true') ORDER BY sort_time DESC, id ASC LIMIT 1000",
                 },
                 {
                   "plan": [
@@ -176,7 +176,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                     "USE TEMP B-TREE FOR ORDER BY",
                   ],
                   "reads": 2003,
-                  "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                  "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                 },
                 {
                   "plan": [
@@ -184,7 +184,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                     "USE TEMP B-TREE FOR ORDER BY",
                   ],
                   "reads": 5002,
-                  "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
+                  "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
                 },
               ],
               "pragmaCalls": 2,
@@ -216,7 +216,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                     "USE TEMP B-TREE FOR ORDER BY",
                   ],
                   "reads": 3001,
-                  "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                  "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                 },
               ],
               "pragmaCalls": 5,
@@ -341,14 +341,14 @@ describe("cold sealed activation and SQL-order read audit", () => {
                     "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
                   ],
                   "reads": 4001,
-                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 1000",
+                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 1000",
                 },
                 {
                   "plan": [
                     "SEARCH documents USING INDEX documents_devicestatus_recent (collection=? AND sort_time>?)",
                   ],
                   "reads": 1441,
-                  "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'devicestatus' AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC",
+                  "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'devicestatus' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC",
                 },
                 {
                   "plan": [
@@ -356,7 +356,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                     "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
                   ],
                   "reads": 1002,
-                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.mbg') AS TEXT))) THEN trim(CAST(json_extract(body, '$.mbg') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.mbg') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.mbg') = 'true') ORDER BY sort_time DESC, id ASC LIMIT 1000",
+                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND ((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.mbg') AS TEXT))) THEN trim(CAST(json_extract(body, '$.mbg') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.mbg') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.mbg') = 'true') ORDER BY sort_time DESC, id ASC LIMIT 1000",
                 },
                 {
                   "plan": [
@@ -367,7 +367,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                     "USE TEMP B-TREE FOR ORDER BY",
                   ],
                   "reads": 2003,
-                  "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                  "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                 },
                 {
                   "plan": [
@@ -375,7 +375,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                     "USE TEMP B-TREE FOR ORDER BY",
                   ],
                   "reads": 5002,
-                  "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
+                  "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
                 },
               ],
               "pragmaCalls": 2,
@@ -407,7 +407,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                     "USE TEMP B-TREE FOR ORDER BY",
                   ],
                   "reads": 3001,
-                  "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                  "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                 },
               ],
               "pragmaCalls": 5,
@@ -600,11 +600,11 @@ describe("cold sealed activation and SQL-order read audit", () => {
           "stages": [
             {
               "mutation": {
-                "calls": 13,
+                "calls": 14,
                 "expensive": [],
                 "pragmaCalls": 0,
                 "pragmaReads": 0,
-                "reads": 10,
+                "reads": 9,
                 "writes": 19,
                 "zeroReadPragmaCalls": 0,
               },
@@ -621,7 +621,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 3001,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                 ],
                 "pragmaCalls": 15,
@@ -639,7 +639,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
                     ],
                     "reads": 4001,
-                    "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 1000",
+                    "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 1000",
                   },
                   {
                     "plan": [
@@ -647,7 +647,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
                     ],
                     "reads": 2879,
-                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'devicestatus' AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC",
+                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'devicestatus' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC",
                   },
                   {
                     "plan": [
@@ -655,7 +655,24 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
                     ],
                     "reads": 1002,
-                    "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.mbg') AS TEXT))) THEN trim(CAST(json_extract(body, '$.mbg') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.mbg') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.mbg') = 'true') ORDER BY sort_time DESC, id ASC LIMIT 1000",
+                    "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND ((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.mbg') AS TEXT))) THEN trim(CAST(json_extract(body, '$.mbg') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.mbg') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.mbg') = 'true') ORDER BY sort_time DESC, id ASC LIMIT 1000",
+                  },
+                  {
+                    "plan": [
+                      "SEARCH documents USING INDEX documents_collection_sort (collection=? AND sort_time>?)",
+                      "USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY",
+                    ],
+                    "reads": 5002,
+                    "sql": "SELECT id, body, sort_time FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND json_valid(body) AND json_type(body, '$.eventType') = 'text' AND CASE WHEN json_type(body, '$.eventType') = 'array' THEN NULL ELSE json_extract(body, '$.eventType') END = 'Profile Switch' AND json_type(body, '$.duration') IN ('integer', 'real') AND CAST(json_extract(body, '$.duration') AS REAL) = 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1",
+                  },
+                  {
+                    "plan": [
+                      "CO-ROUTINE (subquery-1)",
+                      "SEARCH documents USING INDEX sqlite_autoindex_documents_1 (collection=?)",
+                      "SCAN (subquery-1)",
+                    ],
+                    "reads": 5001,
+                    "sql": "SELECT id,valid_json,event_kind, CASE WHEN typeof(event_value)='text' AND length(CAST(event_value AS BLOB))>65536 THEN 1 ELSE 0 END AS fragment_oversized, CASE WHEN typeof(event_value)='text' AND length(CAST(event_value AS BLOB))>65536 THEN NULL ELSE event_value END AS event_value FROM (SELECT id,json_valid(body) AS valid_json, CASE WHEN json_valid(body) THEN json_type(body,'$.eventType') END AS event_kind, CASE WHEN json_valid(body) THEN json_extract(body,'$.eventType') END AS event_value FROM documents WHERE collection='treatments' ORDER BY id ASC LIMIT 5001)",
                   },
                   {
                     "plan": [
@@ -666,7 +683,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 2003,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                   {
                     "plan": [
@@ -674,24 +691,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 5003,
-                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
-                  },
-                  {
-                    "plan": [
-                      "SEARCH documents USING INDEX documents_collection_sort (collection=? AND sort_time>?)",
-                      "USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY",
-                    ],
-                    "reads": 5002,
-                    "sql": "SELECT id, body, sort_time FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND json_valid(body) AND json_type(body, '$.eventType') = 'text' AND CASE WHEN json_type(body, '$.eventType') = 'array' THEN NULL ELSE json_extract(body, '$.eventType') END = 'Profile Switch' AND json_type(body, '$.duration') IN ('integer', 'real') AND CAST(json_extract(body, '$.duration') AS REAL) = 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1",
-                  },
-                  {
-                    "plan": [
-                      "CO-ROUTINE (subquery-1)",
-                      "SEARCH documents USING INDEX sqlite_autoindex_documents_1 (collection=?)",
-                      "SCAN (subquery-1)",
-                    ],
-                    "reads": 5001,
-                    "sql": "SELECT id,valid_json,event_kind, CASE WHEN typeof(event_value)='text' AND length(CAST(event_value AS BLOB))>65536 THEN 1 ELSE 0 END AS fragment_oversized, CASE WHEN typeof(event_value)='text' AND length(CAST(event_value AS BLOB))>65536 THEN NULL ELSE event_value END AS event_value FROM (SELECT id,json_valid(body) AS valid_json, CASE WHEN json_valid(body) THEN json_type(body,'$.eventType') END AS event_kind, CASE WHEN json_valid(body) THEN json_extract(body,'$.eventType') END AS event_value FROM documents WHERE collection='treatments' ORDER BY id ASC LIMIT 5001)",
+                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
                   },
                 ],
                 "pragmaCalls": 16,
@@ -710,7 +710,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "SCAN item VIRTUAL TABLE INDEX 3:",
                     ],
                     "reads": 5001,
-                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
+                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
                   },
                 ],
                 "pragmaCalls": 2,
@@ -722,11 +722,11 @@ describe("cold sealed activation and SQL-order read audit", () => {
             },
             {
               "mutation": {
-                "calls": 12,
+                "calls": 13,
                 "expensive": [],
                 "pragmaCalls": 0,
                 "pragmaReads": 0,
-                "reads": 11,
+                "reads": 10,
                 "writes": 18,
                 "zeroReadPragmaCalls": 0,
               },
@@ -743,7 +743,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 3001,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                 ],
                 "pragmaCalls": 15,
@@ -764,7 +764,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 2003,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                   {
                     "plan": [
@@ -772,7 +772,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 5004,
-                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
+                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
                   },
                 ],
                 "pragmaCalls": 15,
@@ -791,7 +791,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "SCAN item VIRTUAL TABLE INDEX 3:",
                     ],
                     "reads": 5002,
-                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
+                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
                   },
                 ],
                 "pragmaCalls": 2,
@@ -803,11 +803,11 @@ describe("cold sealed activation and SQL-order read audit", () => {
             },
             {
               "mutation": {
-                "calls": 12,
+                "calls": 13,
                 "expensive": [],
                 "pragmaCalls": 0,
                 "pragmaReads": 0,
-                "reads": 11,
+                "reads": 10,
                 "writes": 18,
                 "zeroReadPragmaCalls": 0,
               },
@@ -824,7 +824,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 3001,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                 ],
                 "pragmaCalls": 15,
@@ -845,7 +845,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 2003,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                   {
                     "plan": [
@@ -853,7 +853,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 5005,
-                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
+                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
                   },
                 ],
                 "pragmaCalls": 15,
@@ -872,7 +872,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "SCAN item VIRTUAL TABLE INDEX 3:",
                     ],
                     "reads": 5003,
-                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
+                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
                   },
                 ],
                 "pragmaCalls": 2,
@@ -904,11 +904,11 @@ describe("cold sealed activation and SQL-order read audit", () => {
           "stages": [
             {
               "mutation": {
-                "calls": 13,
+                "calls": 14,
                 "expensive": [],
                 "pragmaCalls": 0,
                 "pragmaReads": 0,
-                "reads": 12,
+                "reads": 11,
                 "writes": 18,
                 "zeroReadPragmaCalls": 0,
               },
@@ -925,7 +925,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 3001,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                 ],
                 "pragmaCalls": 15,
@@ -943,7 +943,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
                     ],
                     "reads": 4001,
-                    "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 1000",
+                    "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 1000",
                   },
                   {
                     "plan": [
@@ -951,7 +951,24 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
                     ],
                     "reads": 1002,
-                    "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.mbg') AS TEXT))) THEN trim(CAST(json_extract(body, '$.mbg') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.mbg') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.mbg') = 'true') ORDER BY sort_time DESC, id ASC LIMIT 1000",
+                    "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND ((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.mbg') AS TEXT))) THEN trim(CAST(json_extract(body, '$.mbg') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.mbg') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.mbg') = 'true') ORDER BY sort_time DESC, id ASC LIMIT 1000",
+                  },
+                  {
+                    "plan": [
+                      "SEARCH documents USING INDEX documents_collection_sort (collection=? AND sort_time>?)",
+                      "USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY",
+                    ],
+                    "reads": 5005,
+                    "sql": "SELECT id, body, sort_time FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND json_valid(body) AND json_type(body, '$.eventType') = 'text' AND CASE WHEN json_type(body, '$.eventType') = 'array' THEN NULL ELSE json_extract(body, '$.eventType') END = 'Profile Switch' AND json_type(body, '$.duration') IN ('integer', 'real') AND CAST(json_extract(body, '$.duration') AS REAL) = 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1",
+                  },
+                  {
+                    "plan": [
+                      "CO-ROUTINE (subquery-1)",
+                      "SEARCH documents USING INDEX sqlite_autoindex_documents_1 (collection=?)",
+                      "SCAN (subquery-1)",
+                    ],
+                    "reads": 5001,
+                    "sql": "SELECT id,valid_json,event_kind, CASE WHEN typeof(event_value)='text' AND length(CAST(event_value AS BLOB))>65536 THEN 1 ELSE 0 END AS fragment_oversized, CASE WHEN typeof(event_value)='text' AND length(CAST(event_value AS BLOB))>65536 THEN NULL ELSE event_value END AS event_value FROM (SELECT id,json_valid(body) AS valid_json, CASE WHEN json_valid(body) THEN json_type(body,'$.eventType') END AS event_kind, CASE WHEN json_valid(body) THEN json_extract(body,'$.eventType') END AS event_value FROM documents WHERE collection='treatments' ORDER BY id ASC LIMIT 5001)",
                   },
                   {
                     "plan": [
@@ -962,7 +979,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 2003,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                   {
                     "plan": [
@@ -970,24 +987,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 5005,
-                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
-                  },
-                  {
-                    "plan": [
-                      "SEARCH documents USING INDEX documents_collection_sort (collection=? AND sort_time>?)",
-                      "USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY",
-                    ],
-                    "reads": 5005,
-                    "sql": "SELECT id, body, sort_time FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND json_valid(body) AND json_type(body, '$.eventType') = 'text' AND CASE WHEN json_type(body, '$.eventType') = 'array' THEN NULL ELSE json_extract(body, '$.eventType') END = 'Profile Switch' AND json_type(body, '$.duration') IN ('integer', 'real') AND CAST(json_extract(body, '$.duration') AS REAL) = 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1",
-                  },
-                  {
-                    "plan": [
-                      "CO-ROUTINE (subquery-1)",
-                      "SEARCH documents USING INDEX sqlite_autoindex_documents_1 (collection=?)",
-                      "SCAN (subquery-1)",
-                    ],
-                    "reads": 5001,
-                    "sql": "SELECT id,valid_json,event_kind, CASE WHEN typeof(event_value)='text' AND length(CAST(event_value AS BLOB))>65536 THEN 1 ELSE 0 END AS fragment_oversized, CASE WHEN typeof(event_value)='text' AND length(CAST(event_value AS BLOB))>65536 THEN NULL ELSE event_value END AS event_value FROM (SELECT id,json_valid(body) AS valid_json, CASE WHEN json_valid(body) THEN json_type(body,'$.eventType') END AS event_kind, CASE WHEN json_valid(body) THEN json_extract(body,'$.eventType') END AS event_value FROM documents WHERE collection='treatments' ORDER BY id ASC LIMIT 5001)",
+                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
                   },
                 ],
                 "pragmaCalls": 16,
@@ -1006,7 +1006,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "SCAN item VIRTUAL TABLE INDEX 3:",
                     ],
                     "reads": 5004,
-                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
+                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
                   },
                 ],
                 "pragmaCalls": 2,
@@ -1018,11 +1018,11 @@ describe("cold sealed activation and SQL-order read audit", () => {
             },
             {
               "mutation": {
-                "calls": 12,
+                "calls": 13,
                 "expensive": [],
                 "pragmaCalls": 0,
                 "pragmaReads": 0,
-                "reads": 11,
+                "reads": 10,
                 "writes": 18,
                 "zeroReadPragmaCalls": 0,
               },
@@ -1039,7 +1039,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 3001,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                 ],
                 "pragmaCalls": 15,
@@ -1060,7 +1060,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 2003,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                   {
                     "plan": [
@@ -1068,7 +1068,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 5007,
-                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
+                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
                   },
                 ],
                 "pragmaCalls": 15,
@@ -1087,7 +1087,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "SCAN item VIRTUAL TABLE INDEX 3:",
                     ],
                     "reads": 5005,
-                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
+                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
                   },
                 ],
                 "pragmaCalls": 2,
@@ -1099,11 +1099,11 @@ describe("cold sealed activation and SQL-order read audit", () => {
             },
             {
               "mutation": {
-                "calls": 12,
+                "calls": 13,
                 "expensive": [],
                 "pragmaCalls": 0,
                 "pragmaReads": 0,
-                "reads": 11,
+                "reads": 10,
                 "writes": 18,
                 "zeroReadPragmaCalls": 0,
               },
@@ -1120,7 +1120,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 3001,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND sort_time <= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                 ],
                 "pragmaCalls": 15,
@@ -1141,7 +1141,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 2003,
-                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
+                    "sql": "SELECT id, body, sort_time FROM ( SELECT id, body, sort_time, updated_at FROM documents INDEXED BY documents_collection_sort WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000 ) ORDER BY sort_time ASC, id ASC",
                   },
                   {
                     "plan": [
@@ -1149,7 +1149,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "USE TEMP B-TREE FOR ORDER BY",
                     ],
                     "reads": 5008,
-                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
+                    "sql": "SELECT id, body, sort_time, updated_at FROM documents WHERE collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT 100",
                   },
                 ],
                 "pragmaCalls": 15,
@@ -1168,7 +1168,7 @@ describe("cold sealed activation and SQL-order read audit", () => {
                       "SCAN item VIRTUAL TABLE INDEX 3:",
                     ],
                     "reads": 5006,
-                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
+                    "sql": "SELECT json_extract(body, '$.created_at') AS __date_key FROM documents INDEXED BY documents_collection_created_at WHERE collection = ? AND collection IN ('treatments', 'devicestatus') AND json_valid(body) AND collection = 'treatments' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND ((json_type(body, '$.eventType') = 'text' AND json_extract(body, '$.eventType') = ?) OR (json_type(body, '$.eventType') = 'array' AND CASE WHEN typeof(body) = 'text' AND json_type(body, '$.eventType[8]') IS NULL THEN CASE WHEN json_type(body, '$.eventType[0]') = 'text' AND json_extract(body, '$.eventType[0]') = ? THEN 1 WHEN json_type(body, '$.eventType[1]') = 'text' AND json_extract(body, '$.eventType[1]') = ? THEN 1 WHEN json_type(body, '$.eventType[2]') = 'text' AND json_extract(body, '$.eventType[2]') = ? THEN 1 WHEN json_type(body, '$.eventType[3]') = 'text' AND json_extract(body, '$.eventType[3]') = ? THEN 1 WHEN json_type(body, '$.eventType[4]') = 'text' AND json_extract(body, '$.eventType[4]') = ? THEN 1 WHEN json_type(body, '$.eventType[5]') = 'text' AND json_extract(body, '$.eventType[5]') = ? THEN 1 WHEN json_type(body, '$.eventType[6]') = 'text' AND json_extract(body, '$.eventType[6]') = ? THEN 1 WHEN json_type(body, '$.eventType[7]') = 'text' AND json_extract(body, '$.eventType[7]') = ? THEN 1 ELSE 0 END ELSE EXISTS ( SELECT 1 FROM json_each(body, '$.eventType') AS item WHERE item.type = 'text' AND item.value = ? ) END)) ORDER BY json_extract(body, '$.created_at') DESC LIMIT 1",
                   },
                 ],
                 "pragmaCalls": 2,

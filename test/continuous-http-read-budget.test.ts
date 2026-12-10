@@ -114,7 +114,7 @@ describe("continuous uploads and multiple HTTP readers", () => {
             "label": "upload-0",
             "reads": 19,
             "requests": 0,
-            "writes": 30,
+            "writes": 32,
           },
           {
             "label": "read-0",
@@ -184,9 +184,9 @@ describe("continuous uploads and multiple HTTP readers", () => {
           },
           {
             "label": "upload-6",
-            "reads": 19,
+            "reads": 21,
             "requests": 0,
-            "writes": 30,
+            "writes": 31,
           },
           {
             "label": "read-6",
@@ -255,9 +255,9 @@ describe("continuous uploads and multiple HTTP readers", () => {
             "writes": 0,
           },
         ],
-        "reads": 7756,
+        "reads": 7758,
         "requests": 192,
-        "writes": 200,
+        "writes": 203,
       }
     `);
     // Every result must remain current while the query date, writes and reader

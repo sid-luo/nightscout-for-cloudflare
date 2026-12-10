@@ -129,14 +129,14 @@ describe("locked API3 input adapter", () => {
     ]);
   });
 
-  it("passes fractional and hexadecimal paging through locked safe-integer fallback", () => {
-    expect(parseApi3Search(new URL(
-      "https://example.test/api/v3/treatments?limit=.5&skip=.5",
-    ))).toMatchObject({ limit: 1_000, skip: 0 });
-    const mongoUnlimited = new URL("https://example.test/api/v3/treatments?limit=0x10");
-    expect(parseApi3Search(mongoUnlimited).limit).toBe(1_000);
-    expect(parseApi3Search(mongoUnlimited, 32).limit).toBe(32);
-    expect(parseApi3History(mongoUnlimited, "1700000000000", null, 32).limit).toBe(32);
+  it("requires a positive decimal limit for search and history", () => {
+    for (const value of [".5", "0x10", "1e2", "1.5", "9007199254740992"]) {
+      const url = new URL("https://example.test/api/v3/treatments");
+      url.searchParams.set("limit", value);
+      expect(() => parseApi3Search(url, 32)).toThrowError(API3_MESSAGES.badLimit);
+      expect(() => parseApi3History(url, "1700000000000", null, 32)).toThrowError(API3_MESSAGES.badLimit);
+    }
+    expect(parseApi3Search(new URL("https://example.test/api/v3/treatments?limit=%20002%20")).limit).toBe(2);
     expect(parseApi3Search(new URL(
       `https://example.test/api/v3/treatments?skip=${Number.MAX_SAFE_INTEGER}`,
     )).skip).toBe(Number.MAX_SAFE_INTEGER);

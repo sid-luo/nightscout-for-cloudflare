@@ -1,4 +1,5 @@
 import { URGENT } from "./runtime/levels";
+import { mmolToMgdl } from "./runtime/units";
 
 export const NIGHTSCOUT_DEFAULT_FEATURES = [
   "bgnow",
@@ -23,7 +24,22 @@ export const NIGHTSCOUT_DEFAULT_THRESHOLDS = Object.freeze({
   bgLow: 55,
 });
 
-const MMOL_TO_MGDL = 18.01559;
+export function normalizeNightscoutThresholds(values: Record<string, unknown>, mmol: boolean) {
+  function threshold(key: keyof typeof NIGHTSCOUT_DEFAULT_THRESHOLDS): number {
+    const value = Number(values[key]);
+    return mmol && value < 30 ? mmolToMgdl(value) : value;
+  }
+  let bgHigh = threshold("bgHigh");
+  let bgTargetTop = threshold("bgTargetTop");
+  let bgTargetBottom = threshold("bgTargetBottom");
+  let bgLow = threshold("bgLow");
+  if (bgTargetBottom >= bgTargetTop) bgTargetBottom = bgTargetTop - 1;
+  if (bgTargetTop <= bgTargetBottom) bgTargetTop = bgTargetBottom + 1;
+  if (bgLow >= bgTargetBottom) bgLow = bgTargetBottom - 1;
+  if (bgHigh <= bgTargetTop) bgHigh = bgTargetTop + 1;
+  return { bgHigh, bgTargetTop, bgTargetBottom, bgLow };
+}
+
 const SECURE_SETTING_KEYS = new Set([
   "apnsKey",
   "apnsKeyId",
@@ -282,22 +298,6 @@ export function createNightscoutSettings(): NightscoutSettings {
     authenticationPromptOnLoad: mapTruthy,
   };
 
-  function verifyThresholds(): void {
-    const thresholds = settings.thresholds;
-    let bgHigh = Number(thresholds.bgHigh);
-    let bgTargetTop = Number(thresholds.bgTargetTop);
-    let bgTargetBottom = Number(thresholds.bgTargetBottom);
-    let bgLow = Number(thresholds.bgLow);
-    if (bgTargetBottom >= bgTargetTop) bgTargetBottom = bgTargetTop - 1;
-    if (bgTargetTop <= bgTargetBottom) bgTargetTop = bgTargetBottom + 1;
-    if (bgLow >= bgTargetBottom) bgLow = bgTargetBottom - 1;
-    if (bgHigh <= bgTargetTop) bgHigh = bgTargetTop + 1;
-    thresholds.bgHigh = bgHigh;
-    thresholds.bgTargetTop = bgTargetTop;
-    thresholds.bgTargetBottom = bgTargetBottom;
-    thresholds.bgLow = bgLow;
-  }
-
   function isEnabled(feature: string | readonly string[]): boolean {
     const enable = settings.enable;
     if (!Array.isArray(enable)) return false;
@@ -346,18 +346,9 @@ export function createNightscoutSettings(): NightscoutSettings {
     settings.enable = enable.filter((feature) => !disable.includes(feature));
     settings.obscured = obscured;
 
-    const thresholds = settings.thresholds;
-    thresholds.bgHigh = Number(thresholds.bgHigh);
-    thresholds.bgTargetTop = Number(thresholds.bgTargetTop);
-    thresholds.bgTargetBottom = Number(thresholds.bgTargetBottom);
-    thresholds.bgLow = Number(thresholds.bgLow);
-    if (String(settings.units).toLowerCase().includes("mmol") && Number(thresholds.bgHigh) < 50) {
-      thresholds.bgHigh = Math.round(Number(thresholds.bgHigh) * MMOL_TO_MGDL);
-      thresholds.bgTargetTop = Math.round(Number(thresholds.bgTargetTop) * MMOL_TO_MGDL);
-      thresholds.bgTargetBottom = Math.round(Number(thresholds.bgTargetBottom) * MMOL_TO_MGDL);
-      thresholds.bgLow = Math.round(Number(thresholds.bgLow) * MMOL_TO_MGDL);
-    }
-    verifyThresholds();
+    Object.assign(settings.thresholds, normalizeNightscoutThresholds(
+      settings.thresholds, String(settings.units).toLowerCase().includes("mmol"),
+    ));
     adjustShownPlugins();
   }
 

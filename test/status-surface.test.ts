@@ -793,6 +793,16 @@ describe("v1/v2 status representations", () => {
     }
   });
 
+  it("converts each mmol threshold independently, including partial and mixed-unit settings", () => {
+    const mixed = tenantStatusSettings({ DISPLAY_UNITS: "mmol", BG_TARGET_BOTTOM: "4,4", BG_LOW: "30" });
+    expect(mixed.thresholds).toMatchObject({ bgTargetBottom: 79, bgLow: 30 });
+    const low = tenantStatusSettings({ DISPLAY_UNITS: "mmol", BG_LOW: "1" });
+    expect(settingsOf(nightscoutStatus(new Date(0), "readable", low)).thresholds)
+      .toMatchObject({ bgLow: 18 });
+    const onlyHigh = tenantStatusSettings({ DISPLAY_UNITS: "mmol", BG_HIGH: "14" });
+    expect(onlyHigh.thresholds).toMatchObject({ bgHigh: 252, bgTargetTop: 180, bgTargetBottom: 80, bgLow: 55 });
+  });
+
   it("derives authorized only from query token, then query secret", async () => {
     const tenantName = tenant("status-query-auth");
     const bearerSubject = await createStatusSubject(tenantName, "Bearer Viewer");
@@ -918,7 +928,7 @@ describe("v1/v2 status representations", () => {
       expect(json.headers.get("Vary")).toBe("Accept");
       expect(await json.json()).toMatchObject({
         status: "ok",
-        version: "15.0.8",
+        version: "15.0.9",
         authorized: null,
       });
     }

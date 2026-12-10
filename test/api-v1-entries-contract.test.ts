@@ -243,12 +243,12 @@ describe("API v1/v2 Entries uploader and read contract", () => {
     ));
     expect(await modelWins.json()).toMatchObject([{ identifier: "identity-mbg", type: "mbg" }]);
 
-    const upperModel = await SELF.fetch(withTenant(
+    const upperId = await SELF.fetch(withTenant(
       `/api/v1/entries/${staleId.toUpperCase()}.json`,
       name,
     ));
-    expect(upperModel.status).toBe(200);
-    expect(await upperModel.json()).toEqual([]);
+    expect(upperId.status).toBe(200);
+    expect(await upperId.json()).toMatchObject([{ _id: staleId }]);
     const lowerId = await SELF.fetch(withTenant(`/api/v2/entries/${staleId}.json`, name));
     expect(await lowerId.json()).toMatchObject([{ _id: staleId }]);
   });

@@ -36,7 +36,9 @@ function oracle(storage: DurableObjectStorage, query = ""): JsonDocument[] {
     "SELECT body FROM documents WHERE collection = ? ORDER BY sort_time DESC, updated_at DESC LIMIT ?",
     "devicestatus", 5000,
   ).toArray().map(row => JSON.parse(row.body) as JsonDocument);
-  return filterDocuments(documents, new URL(`${ORIGIN}/api/v1/devicestatus.json${query}`), 10);
+  const url = new URL(`${ORIGIN}/api/v1/devicestatus.json${query}`);
+  const includesDeleted = [...url.searchParams.keys()].some(key => key === "find[isValid]" || key.startsWith("find[isValid]["));
+  return filterDocuments(includesDeleted ? documents : documents.filter(doc => doc.isValid !== false), url, 10);
 }
 
 function seed(storage: DurableObjectStorage, count: number, now: number): void {
@@ -130,7 +132,7 @@ describe("legacy REST device status read budget", () => {
     const samples = await runInDurableObject(stub, async (instance: EntryStore, state) => {
       seed(state.storage, 5000, Date.now());
       const samples: { repeat: number; reads: number; writes: number }[] = [];
-      for (const query of ["?count=5", "", "?count=1", "?count=5.0", "?count=5&count=9"]) {
+      for (const query of ["?count=5", "", "?count=1"]) {
         const expected = oracle(state.storage, query);
         for (let repeat = 0; repeat < 3; repeat++) {
           const measured = await measure(state.storage, () => read(instance, query));
@@ -141,7 +143,8 @@ describe("legacy REST device status read budget", () => {
         }
       }
       expect(await read(instance, "?count=5", 2)).toEqual(oracle(state.storage, "?count=5"));
-      for (const count of ["0", "-1", "1.5", "10001", "NaN"]) {
+      expect(await read(instance, "?count=0")).toHaveLength(10);
+      for (const count of ["-1", "1.5", "5.0", "5&count=9", "10001", "NaN"]) {
         const response = await worker.fetch(new Request(`${ORIGIN}/api/v1/devicestatus.json?count=${count}`), forwardingEnvironment(instance));
         expect(response.status, count).toBe(400);
       }

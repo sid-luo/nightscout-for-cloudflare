@@ -113,7 +113,7 @@ describe("tenant Durable Object EIO4 polling state machine", () => {
         );
         repository.connectStorageNamespace(session.sid, now);
         repository.addStorageSubscriptions(session.sid, ["entries"], now);
-        repository.connectAlarmNamespace(session.sid, now);
+        repository.connectAlarmNamespace(session.sid, now, true);
       }
       state.storage.sql.exec(
         "UPDATE realtime_sessions SET last_seen_at = ? WHERE sid = ?",

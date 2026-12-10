@@ -208,14 +208,14 @@ describe("locked websocket.js root mutation adapter", () => {
     expect((await admin.write("dbUpdate", {
       collection: "food",
       data: { carbs: 10 },
-    })).acknowledgement).toEqual({ result: "Missing _id" });
+    })).acknowledgement).toEqual({ result: "Missing or invalid _id" });
     expect((await admin.write("dbUpdateUnset", {
       collection: "food",
       data: { carbs: 1 },
-    })).acknowledgement).toEqual({ result: "Missing _id" });
+    })).acknowledgement).toEqual({ result: "Missing or invalid _id" });
     expect((await admin.write("dbRemove", {
       collection: "food",
-    })).acknowledgement).toEqual({ result: "Missing _id" });
+    })).acknowledgement).toEqual({ result: "Missing or invalid _id" });
   });
 
   it("accepts treatment single/array shapes, defaults fields, and exact dedupes", async () => {
@@ -533,7 +533,8 @@ describe("15.0.8 realtime batch preflight", () => {
   it("rejects the whole batch before committing its valid prefix", async () => {
     const name = tenant('invalid-batch-preflight');
     const socket = await openPollingSocket(name);
-    await socket.write('dbAdd', { collection: 'food', data: [{ name: 'valid' }, null] });
+    const { acknowledgement } = await socket.write("dbAdd", { collection: "food", data: [{ name: "valid" }, null] });
+    expect(acknowledgement).toEqual({ result: "Invalid data" });
     expect(await storedDocuments(name, 'food')).toEqual([]);
   });
 });

@@ -71,7 +71,7 @@ export type HistoryFilterOperator = "eq" | "ne" | "gt" | "gte" | "lt" | "lte";
 export interface HistoryFilter {
   field: string;
   operator: HistoryFilterOperator;
-  value: string | number;
+  value: string | number | boolean;
   literalId?: true;
 }
 
@@ -362,13 +362,17 @@ function configuredPositiveInteger(value: unknown, fallback: number): number {
   return Number.isSafeInteger(configured) && configured > 0 ? configured : fallback;
 }
 
+export function entriesMaximumCount(value?: unknown): number {
+  return configuredPositiveInteger(value, DEFAULT_ENTRIES_MAX_COUNT);
+}
+
 export function parseHistoryQuery(
   url: URL,
   configuredMaxCount: unknown = DEFAULT_ENTRIES_MAX_COUNT,
 ): HistoryQuery {
   // This testing build accepts larger history exports out of the box. An
   // optional deployment setting can override the cap without truncating requests.
-  const maxCount = configuredPositiveInteger(configuredMaxCount, DEFAULT_ENTRIES_MAX_COUNT);
+  const maxCount = entriesMaximumCount(configuredMaxCount);
   const rawCount = uniqueParameter(url, "count") || String(Math.min(10, maxCount));
   const count = Number(rawCount);
   if (!Number.isSafeInteger(count) || count < 1 || count > maxCount) {
@@ -392,18 +396,20 @@ export function parseHistoryQuery(
     }
     const field = match[1]!;
     const operator = (match[2] ?? "eq") as HistoryFilterOperator;
-    if (!LEGACY_NUMERIC_ENTRY_FIELDS.has(field) && !LEGACY_STRING_ENTRY_FIELDS.has(field)) {
+    if (field !== "isValid" && !LEGACY_NUMERIC_ENTRY_FIELDS.has(field) && !LEGACY_STRING_ENTRY_FIELDS.has(field)) {
       throw new ApiError(400, "unsupported_query_filter", `unsupported Entries filter ${name}`);
     }
     if (field === "_id" && operator !== "eq" && (operator === "ne" || !OBJECT_ID.test(value))) {
       throw new ApiError(400, "unsupported_query_filter", `unsupported Entries filter ${name}`);
     }
-    const normalizedId = field === "_id" ? normalizeLegacyIdValue(value).value : value;
+    // A bare hex lookup also covers a pre-normalization key with the supplied casing.
+    const keepIdSpelling = field === "_id" && match[2] === undefined && OBJECT_ID.test(value);
+    const normalizedId = field === "_id" && !keepIdSpelling ? normalizeLegacyIdValue(value).value : value;
     const parsedValue = LEGACY_NUMERIC_ENTRY_FIELDS.has(field)
       ? parseLegacyInteger(value, name)
-      : normalizedId instanceof LegacyObjectId
-        ? normalizedId.toString()
-        : String(normalizedId);
+      : field === "isValid" && /^(true|false)$/i.test(value)
+        ? value.toLowerCase() === "true"
+        : normalizedId instanceof LegacyObjectId ? normalizedId.toString() : String(normalizedId);
     filters.push({
       field,
       operator,

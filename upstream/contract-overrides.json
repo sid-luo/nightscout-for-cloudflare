@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "expected_test_count": 157,
+  "expected_test_count": 253,
   "version_prefixes": {
     "root": "/api",
     "v1": "/api/v1",
@@ -207,7 +207,7 @@
       "collections_source": "vendor/nightscout/lib/api3/index.js",
       "collections_setting": "enabledCollections",
       "registration_file": "vendor/nightscout/lib/api3/generic/collection.js",
-      "registration_sha256": "b37fe9f5122e9474b790903b6d1af3fae5a9db3dac5d65a49da88fc0238640c3",
+      "registration_sha256": "ec6877eb19602a18785e44c1166fd5917845839a9abba55f3abd7397d2fcd0ca",
       "risk": "Collection names and route prefixes are assembled at runtime. The generator reads the locked enabledCollections setting and expands the reviewed templates only while the registration source hash is locked and their method, suffix, and handler source exactly match collection.js.",
       "routes": [
         {
@@ -459,11 +459,11 @@
     },
     "vendor/nightscout/tests/env.test.js": {
       "status": "pass",
-      "reason": "The complete locked upstream file runs unchanged through scripts/run-upstream-server-plugin-contracts.mjs. All 15 cases retain SHOW_PLUGINS defaults, generic camel-cased extended settings, Pushover/Azure variable auto-enable, strict readENVTruthy parsing and every DISPLAY_UNITS spelling/default. This locks the upstream parser itself; Cloudflare request-local environment mapping remains separately bounded, and external Pushover delivery stays disabled in simulated scope."
+      "reason": "The complete 15.0.9 file runs unchanged in scripts/run-upstream-server-plugin-contracts.mjs. This verifies upstream behavior with its local fixtures."
     },
     "vendor/nightscout/tests/storage.shape-handling.test.js": {
-      "status": "adapted",
-      "reason": "All 26 locked cases are represented by the five named Workers groups in test/storage-shape-contract.test.ts together with the exact subject/role update assertions in test/auth-compat.test.ts: Treatment and DeviceStatus scalar/one/many/20-document writes, Entry arrays, Profile scalar/array/empty/create-or-replace/ObjectId/created_at behavior, Food and Activity create/save behavior, authorization updates without duplicates, and explicit one-versus-many SQLite batch cardinality. The diagnostic raw Mongo insertOne(array) case has no behavioral assertion and is a runtime-only driver observation; NSCF intentionally exposes a typed document-batch RPC instead of a fake raw Mongo collection. Public v1/v2 invalid-ID validation remains unchanged while direct Profile/Food/Activity save now preserves the upstream fresh-ObjectId fallback."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/cache-objectid-compat.test.js": {
       "status": "pass",
@@ -482,8 +482,8 @@
       "reason": "Upstream reports.test.js has its entire suite disabled with describe.skip (two pending), so loading it is not a passing full-report workflow. scripts/report-behavior.test.mjs executes the unchanged distribution, day-to-day summary and browser Profile modules: GMI/revised GMI, RMS in mg/dl and mmol/L at in/out-of-range boundaries, empty input, fixed-offset midnight/hour filtering, summary label spacing and sub-minute basal boundaries. These targeted regressions do not certify every report or credentialed edit/delete workflow; large-range loading and real-client report acceptance remain separate."
     },
     "vendor/nightscout/tests/api.security.test.js": {
-      "status": "adapted",
-      "reason": "All sixteen locked REST-security cases are represented in test/auth-compat.test.ts: false access tokens, denied anonymous reads, canonical JWT issuance with accessToken/iat/exp, broken-role fallback, SHA-1 API_SECRET, query/header access tokens, Bearer success/failure, admin verifyauth, and the six exact subject/role PUT success or missing/invalid _id failures. Production routes use the same request-local authorization resolution and SQLite role/subject storage; the adapter additionally re-resolves live JWT state and bounds credential work."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/api.verifyauth.test.js": {
       "status": "adapted",
@@ -507,11 +507,11 @@
     },
     "vendor/nightscout/tests/careportal.test.js": {
       "status": "pass",
-      "reason": "The complete locked upstream headless file runs unchanged through scripts/run-upstream-client-contracts.mjs after the official client bundle byte-equality gate. Its Care Portal open, Snack Bolus entry, client authorization and mocked Treatment save workflow passes against the original bundle. This is direct official-client evidence; it does not claim a credentialed remote mutation on the public Worker."
+      "reason": "The complete 15.0.9 file runs unchanged in scripts/run-upstream-client-contracts.mjs. The served browser bundle matches the rebuilt upstream bundle byte for byte."
     },
     "vendor/nightscout/tests/boluswizardpreview.test.js": {
       "status": "pass",
-      "reason": "The complete locked upstream file runs unchanged through scripts/run-upstream-client-contracts.mjs after the official client bundle byte-equality gate. All ten mg/dl/mmol forecast, range, alarm, snooze and pill cases execute the official Bolus Wizard Preview plugin. The request-local Workers port is represented by test/bwp-plugin-contract.test.ts and the real SQLite Durable Object scheduler: exact calculation, missing-data, warning/urgent, IOB-snooze, /api/v2 properties/summary and Pebble bwp/bwpo behavior are wired under the upstream opt-in gate. NSCF changes no formula and performs no treatment action."
+      "reason": "The complete 15.0.9 file runs unchanged in scripts/run-upstream-client-contracts.mjs. The served browser bundle matches the rebuilt upstream bundle byte for byte."
     },
     "vendor/nightscout/tests/profileeditor.test.js": {
       "status": "pass",
@@ -519,15 +519,15 @@
     },
     "vendor/nightscout/tests/client.renderer.test.js": {
       "status": "pass",
-      "reason": "The complete locked upstream file runs unchanged through scripts/run-upstream-client-contracts.mjs after the gate proves public/bundle/js/bundle.app.js is byte-identical to the locked upstream build. All six official bubble-scale and brush-highlight cases execute against vendor/nightscout/lib/client/renderer.js, the same source included in that shipped official bundle; no Cloudflare renderer fork or substitute UI exists."
+      "reason": "The complete 15.0.9 file runs unchanged in scripts/run-upstream-client-contracts.mjs. The served browser bundle matches the rebuilt upstream bundle byte for byte."
     },
     "vendor/nightscout/tests/query.test.js": {
-      "status": "adapted",
-      "reason": "Represented by all five named locked cases plus current UUID coverage in test/query-contract.test.ts: four-day and configurable date defaults, ID-based date-filter bypass, non-ObjectId preservation and ObjectId-shaped normalization. src/server-query.ts ports the upstream walker/date/ID surface without mongodb, traverse or moment; the live Entries parser reuses its ObjectId normalization and default date boundary before translating the query to bounded indexed SQLite filters."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/language.test.js": {
-      "status": "adapted",
-      "reason": "Represented by all seven runtime cases in test/language-contract.test.ts and the recursive asset case in scripts/audit-language-contracts.test.mjs: English identity, positional/object placeholders, French/Czech/case-insensitive/Traditional-Chinese translation and unsupported-code fallback. The request-local src/language.ts adapter loads official dictionaries through Workers Static Assets instead of fs; all 33 deployed JSON files are valid and byte-identical to locked v15.0.7, and LANGUAGE now reaches HTTP/Socket status for the unchanged browser loader."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/api.aaps-client.test.js": {
       "status": "adapted",
@@ -535,11 +535,11 @@
     },
     "vendor/nightscout/tests/api.deduplication.test.js": {
       "status": "adapted",
-      "reason": "Represented by the complete nine-case Workers-runtime v1 contract in test/api-v1-deduplication.test.ts: the locked AAPS treatment and entry replays, Loop carb and dose replays, Trio meal and temporary-target replays, four-item mixed batch, distinct separately timestamped cross-client uploads, and original treatment _id response. The tests preserve the actual locked selectors\u2014Entries sysTime+type and Treatments identifier/_id then created_at+eventType\u2014rather than treating descriptive pump/sync/id comments as database unique indexes."
+      "reason": "Represented by the complete nine-case Workers-runtime v1 contract in test/api-v1-deduplication.test.ts: the locked AAPS treatment and entry replays, Loop carb and dose replays, Trio meal and temporary-target replays, four-item mixed batch, distinct separately timestamped cross-client uploads, and original treatment _id response. The tests preserve the actual locked selectors—Entries sysTime+type and Treatments identifier/_id then created_at+eventType—rather than treating descriptive pump/sync/id comments as database unique indexes."
     },
     "vendor/nightscout/tests/api.alexa.test.js": {
-      "status": "adapted",
-      "reason": "Represented by the named Workers-runtime Alexa REST contract in test/api-v1-core-contract.test.ts: the locked en-US LaunchRequest response and reprompt, LaunchRequest intent fallback, SessionEndedRequest response, anonymous readable-role authorization and official Speechlet response envelope. This is local protocol compatibility and does not call an external Alexa service."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/api.activity.test.js": {
       "status": "adapted",
@@ -550,8 +550,8 @@
       "reason": "Represented by the named Workers-runtime DeviceStatus contract in test/api-v1-collections-contract.test.ts: zoned created_at/utcOffset normalization, nested Loop payloads, single and ten-item batches, empty object/array, valid/generated/invalid IDs, preflight validation without partial writes, filtered wildcard deletion, and exact legacy ID errors."
     },
     "vendor/nightscout/tests/api.entries.test.js": {
-      "status": "adapted",
-      "reason": "Represented across test/api-v1-entries-contract.test.ts, test/api-v1-entries-utilities-contract.test.ts and test/api-v1-core-contract.test.ts: explicit/default count and date ordering, echo query shape, literal and numeric-brace multi-prefix slice, times/echo and modal times/minutes expansion, current/ID/model reads, preview and mutation authorization, single/multi/empty uploads, dateString normalization/utcOffset, and exact-date plus open dateString-range deletion. Pattern routes use documented Workers bounds and a fixture-complete linear regex subset."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/api.entries.uuid.test.js": {
       "status": "adapted",
@@ -590,8 +590,8 @@
       "reason": "Represented by all 13 named Workers-runtime cases in test/api-v1-concurrent-writes.test.ts: five simultaneous scalar and two-item batch writes for Treatments, DeviceStatus and Entries; ten staggered Treatment writes in 100 ms; concurrent cross-collection batches; unique server ObjectIds; per-batch response cardinality; 50 AAPS SMB offline-recovery writes; 100 AndroidAPS SGV recovery writes; and 30 concurrent Treatment/Entry/DeviceStatus requests. Every request crosses the Worker boundary into one tenant SQLite Durable Object, and non-200 responses fail the contract before persisted counts are checked."
     },
     "vendor/nightscout/tests/dataloader.test.js": {
-      "status": "adapted",
-      "reason": "Represented by the complete named Workers-runtime case plus SQLite integration cases in test/data-loader-contract.test.ts: Promise-based stats are awaited before completion, dataSize/indexSize are copied exactly, rejected stats complete safely, and the live v2 ddata snapshot publishes the tenant Durable Object's actual ctx.storage.sql.databaseSize. Because Cloudflare exposes one SQLite file total rather than MongoDB's separate logical data/index sizes, the adapter places that total in dataSize and zero in indexSize so the locked dbsize sum does not double-count it."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/dbsize.test.js": {
       "status": "adapted",
@@ -602,8 +602,8 @@
       "reason": "Represented by all 14 named Workers-runtime cases in test/iob-cob-plugin-contract.test.ts and wired into the opt-in /api/v2/properties and /api/v2/summary dispatchers: virtual-assistant replies, default and four-hour treatment calculations, negative-zero rendering, Treatment fallback, stale/empty OpenAPS fallback, OpenAPS scalar/AMA-array/multi-device precedence, Loop precedence and MiniMed Connect extraction. src/plugins/iob.ts preserves the locked v15.0.7 formula and response shapes without adding any dose recommendation; the Durable Object projects at most the newest 1000 ordinary Treatments from the official 2.5-day window for Workers Free safety."
     },
     "vendor/nightscout/tests/cob.test.js": {
-      "status": "adapted",
-      "reason": "Represented by all nine named Workers-runtime cases in test/iob-cob-plugin-contract.test.ts and wired into the opt-in /api/v2/properties and /api/v2/summary dispatchers: single/multiple Treatment absorption, pill and virtual-assistant output, Treatment fallback, stale/empty OpenAPS fallback, OpenAPS extraction and Loop precedence. src/plugins/cob.ts preserves the locked v15.0.7 carb-absorption and IOB-activity interaction without adding any dose recommendation; the Durable Object projects at most the newest 1000 ordinary Treatments from the official 2.5-day window for Workers Free safety."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/data.treatmenttocurve.test.js": {
       "status": "adapted",
@@ -614,12 +614,12 @@
       "reason": "Represented by all three named Workers-runtime cases in test/age-timeago-plugin-contract.test.ts and wired into the opt-in /api/v2/properties dispatcher: latest non-future Site Change selection, exact hour/day display, notes pill shape, 48-hour warning request and official CAGE_* normalization. The Durable Object supplies only the latest bounded age-event rows rather than materializing the Treatment collection; schema-v14 scheduling now preserves exact future thresholds, the inclusive 20-minute alert window, heartbeat repetition, automatic clear and live /alarm publication."
     },
     "vendor/nightscout/tests/insulinage.test.js": {
-      "status": "adapted",
-      "reason": "Represented by all three named Workers-runtime cases in test/age-timeago-plugin-contract.test.ts and wired into the opt-in /api/v2/properties dispatcher: latest non-future Insulin Change selection, exact day/hour display, notes pill shape, 48-hour warning request and official IAGE_* normalization. The adapter deliberately retains the locked v15.0.7 urgent-comparison behavior instead of silently correcting upstream logic; schema-v14 scheduling drives only the reachable information/warning thresholds, the alert window, heartbeat and live /alarm outlet."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/sensorage.test.js": {
-      "status": "adapted",
-      "reason": "Represented by all six named Workers-runtime cases in test/age-timeago-plugin-contract.test.ts and wired into the opt-in /api/v2/properties dispatcher: Sensor Start/Change ordering, insertion supersession, short/long duration and notes pill payloads, exact 6-day-22-hour urgent request and one-hour-later non-repeat behavior, plus official SAGE_* normalization. The DO projection retains one latest row per locked age event within 62 days; schema-v14 scheduling preserves exact future thresholds, the inclusive 20-minute alert window, heartbeat repetition, automatic clear and live /alarm publication."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/timeago.test.js": {
       "status": "adapted",
@@ -630,12 +630,12 @@
       "reason": "Represented by all five named Workers-runtime cases in test/loop-plugin-contract.test.ts and wired into the enabled /api/v2/properties dispatcher: exact enacted pill text and six forecast points, failure display, enacted.received=false handling, the urgent stuck-Loop notification request, both virtual-assistant intents and their locked English responses. src/plugins/loop.ts ports the upstream analysis, visualization, status-level and notification-request calculations without adding a dosing algorithm; the opt-in producer now uses the persisted scheduler for exact stale transitions, heartbeat repetition, clear and live /alarm publication."
     },
     "vendor/nightscout/tests/openaps.test.js": {
-      "status": "adapted",
-      "reason": "Represented by all six named Workers-runtime cases in test/openaps-pump-plugin-contract.test.ts and wired into the opt-in /api/v2/properties dispatcher: enacted/not-enacted/waiting device state, exact official pill details, mmol conversion, all twelve colored IOB/aCOB/COB forecast points, stuck-loop urgent request, OpenAPS Offline suppression and both virtual-assistant responses. The adapter normalizes the official OPENAPS_* environment settings and retains uploader-supplied loop calculations without inventing dose advice; the opt-in producer now uses persisted exact stale/offline transitions, heartbeat repetition, clear and live /alarm publication."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/pump.test.js": {
-      "status": "adapted",
-      "reason": "Represented by all ten named Workers-runtime cases in test/openaps-pump-plugin-contract.test.ts and wired into the opt-in /api/v2/properties dispatcher: newest pump-clock selection, reservoir pill and display override, normal/low/empty reservoir severity, voltage warning/urgent thresholds, profile-timezone quiet-night suppression, OpenAPS Offline suppression and all four virtual-assistant intents. The adapter normalizes the official PUMP_* settings, keeps the locked warnOnSuspend shadowing quirk, and only displays uploader-provided pump state; the opt-in producer now uses persisted exact stale/offline/quiet-night transitions, heartbeat repetition, clear and live /alarm publication."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/basalprofileplugin.test.js": {
       "status": "adapted",
@@ -646,24 +646,24 @@
       "reason": "Represented by all six named Workers-runtime cases in test/basal-treatmentnotify-plugin-contract.test.ts: recent/old Treatment and calibration behavior, exact auto-snooze, informational notification, urgent and non-error Announcement payloads, announcement snooze bypass and Web-Crypto SHA-1 notify hashes. The bounded context includes meter BGs, and TREATMENTNOTIFY_* settings plus the Care Portal enable dependency are normalized. The enabled producer now persists future activation, exact expiry, heartbeat, retry, snooze arbitration and live /alarm publication through schema v14."
     },
     "vendor/nightscout/tests/simplealarms.test.js": {
-      "status": "adapted",
-      "reason": "Represented by all five named Workers-runtime cases plus two platform-boundary cases in test/simplealarms-plugin-contract.test.ts: in-range silence, warning/urgent high and low comparisons, exact BG/delta message, event/title/sound/debug payloads, non-future ten-minute freshness and invalid-sensor suppression, and configured-threshold selection of simplealarms instead of ar2. src/plugins/simplealarms.ts preserves the locked strict threshold comparisons; schema-v14 scheduling evaluates it automatically, persists arbitration/retry state and publishes/clears through the live /alarm outlet."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/notifications.test.js": {
       "status": "adapted",
       "reason": "Represented by all eight named Workers-runtime cases plus three Durable Object integration/migration cases in test/notifications-engine-contract.test.ts: request reset, urgent-before-warning selection, informational delivery, one-time automatic all-clear, longest eligible snooze, warning-versus-urgent snooze precedence and exact clear payloads. src/notifications.ts keeps request arrays local while schema v13 persists ACK, silence and last-emission state; the bounded internal RPC processes them transactionally and publishes selected objects through the existing live-only /alarm namespace across eviction. Schema v14 now evaluates eleven official producers; remaining plugins and external push providers remain separate work."
     },
     "vendor/nightscout/tests/settings.test.js": {
-      "status": "adapted",
-      "reason": "Represented by all 13 named Workers-runtime cases in test/settings-contract.test.ts and wired into the HTTP/Socket.IO status settings snapshot: locked defaults, environment/camel accessors, default disablement, custom snooze arrays, threshold and alarm-type selection/correction, scalar/array feature checks and the upstream method surface. src/settings.ts is request-local and removes secure keys recursively before status serialization; the extra isolation case verifies that one tenant/request cannot mutate another settings instance."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/sandbox.test.js": {
       "status": "adapted",
       "reason": "Represented by all five named Workers-runtime cases in test/sandbox-contract.test.ts plus one complete helper-surface case: client/server initialization, safe notification projection, LOW/HIGH display sentinels, BG Now/default messages, immutable first-writer properties, historical SGV selection, unit/insulin/BG display conversion and plugin-specific extended settings. src/sandbox.ts replaces only Node dynamic require/module-global state with the existing request-local Profile, units and times adapters."
     },
     "vendor/nightscout/tests/plugins.test.js": {
-      "status": "adapted",
-      "reason": "Represented by both named Workers-runtime cases in test/plugin-registry-contract.test.ts plus request-isolation and public-dispatcher coverage: the exact client/server default catalogs and order, cross-side exclusions, enable flags, lookup behavior, shown-plugin/type gates, hook ordering, per-plugin error containment, event-type aggregation, iterators and client extended-settings projection. src/plugins/registry.ts replaces Node dynamic require with locked static metadata, and the live API v2 property dispatcher now executes its implemented server property adapters through that registry. This is registry compatibility; algorithms for still-unported plugins remain separately unresolved."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/api.shape-handling.test.js": {
       "status": "adapted",
@@ -694,8 +694,8 @@
       "reason": "Represented by the named Workers-runtime version-envelope contract in test/worker.test.ts: public GET /api/v3/version returns the locked Nightscout 15.0.7 version, API3 3.0.3-alpha version, a numeric server timestamp, and the platform storage metadata extension."
     },
     "vendor/nightscout/tests/api3.create.test.js": {
-      "status": "adapted",
-      "reason": "Represented by the named Workers-runtime CREATE contract in test/api3-treatments.test.ts plus mutation-event coverage in test/api3-storage-socket.test.ts: authentication and permission order, empty input, full common-field validation, date/offset normalization, headers and server metadata, identifier and legacy-fallback deduplication, deleted-document overwrite, locked UUIDv5 generation, ObjectId/UUID preservation, and create/update realtime payloads."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/api3.generic.workflow.test.js": {
       "status": "adapted",
@@ -742,8 +742,8 @@
       "reason": "Represented by the named SQLite Durable Object storage-find contract in test/api3-storage-adapter.test.ts: string and float-like paging normalization before storage, deterministic limited/skipped results, legacy ObjectId materialization as identifier without _id, and raw legacy identity preservation for fallback deduplication."
     },
     "vendor/nightscout/tests/api3.storage.modify.test.js": {
-      "status": "adapted",
-      "reason": "Represented by the named SQLite Durable Object storage-modify contract in test/api3-storage-adapter.test.ts plus HTTP mutation/socket workflows: insert materialization, replacement upsert, patch, soft/permanent delete, monotonic lastModified, and the intentional storage metadata substitution from MongoDB to sqlite-durable-object. Callback-versus-Promise mechanics are an upstream Mongo runtime concern and are replaced by synchronous DO SQLite transactions."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/api3.update.test.js": {
       "status": "adapted",
@@ -782,8 +782,8 @@
       "reason": "Represented by the complete named Workers-runtime contract in test/realtime-calcdelta-contract.test.ts: unchanged state returns the original frame, new/changed SGVs produce one-item deltas, treatment/MBG/calibration changes are detected without an SGV change, and profile replacement is included. The production root namespace persists its previous bounded ddata frame in DO SQLite and applies this adapter for authorized polling and direct-WebSocket receivers across isolate reconstruction."
     },
     "vendor/nightscout/tests/ddata.test.js": {
-      "status": "adapted",
-      "reason": "Represented by the named Workers-runtime contract in test/api-v2-data-contract.test.ts: creation and deep clone of every locked data bucket, created_at-to-mills normalization, durationInMilliseconds-to-rounded-duration and exact endmills derivation, source immutability, and prefer-new identifier collision merging. The production snapshot adapter additionally covers recent device-status windows and public-profile filtering."
+      "status": "unresolved",
+      "reason": "The 15.0.9 file changed since the previous Worker adapter audit. The earlier coverage must be checked against the new cases."
     },
     "vendor/nightscout/tests/bgnow.test.js": {
       "status": "adapted",
@@ -831,135 +831,131 @@
     },
     "vendor/nightscout/tests/admintools.modern.test.js": {
       "status": "pass",
-      "reason": "The complete renamed v15.0.8 upstream client test file runs unchanged through scripts/run-upstream-client-contracts.mjs; UI byte equality is checked before execution."
+      "reason": "The complete v15.0.9 upstream client test file runs unchanged through scripts/run-upstream-client-contracts.mjs; UI byte equality is checked before execution."
     },
     "vendor/nightscout/tests/hashauth.modern.test.js": {
       "status": "pass",
-      "reason": "The complete renamed v15.0.8 upstream client test file runs unchanged through scripts/run-upstream-client-contracts.mjs; UI byte equality is checked before execution."
+      "reason": "The complete 15.0.9 file runs unchanged in scripts/run-upstream-client-contracts.mjs. The served browser bundle matches the rebuilt upstream bundle byte for byte."
     },
     "vendor/nightscout/tests/pluginbase.modern.test.js": {
       "status": "pass",
-      "reason": "The complete renamed v15.0.8 upstream client test file runs unchanged through scripts/run-upstream-client-contracts.mjs; UI byte equality is checked before execution."
+      "reason": "The complete 15.0.9 file runs unchanged in scripts/run-upstream-client-contracts.mjs. The served browser bundle matches the rebuilt upstream bundle byte for byte."
     },
     "vendor/nightscout/tests/client-core/openaps-plugin-wiring.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/clock-client.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "The complete 15.0.9 file runs unchanged in scripts/run-upstream-client-contracts.mjs. The served browser bundle matches the rebuilt upstream bundle byte for byte."
     },
     "vendor/nightscout/tests/client-core/careportal-duration.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/profile-editor-records.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/careportal-resolve-event-name.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/stored-output-sinks.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "The complete 15.0.9 file runs unchanged in scripts/run-upstream-client-contracts.mjs. The served browser bundle matches the rebuilt upstream bundle byte for byte."
     },
     "vendor/nightscout/tests/client-core/loop-plugin-wiring.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/profile-sinks.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "The complete 15.0.9 file runs unchanged in scripts/run-upstream-client-contracts.mjs. The served browser bundle matches the rebuilt upstream bundle byte for byte."
     },
     "vendor/nightscout/tests/client-core/devicestatus-loop.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/careportal-normalize-treatment.captured.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/utils.deepMerge.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/profile-editor-profiles.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/careportal-normalize-treatment.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/careportal-confirm-text.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/devicestatus-uploader.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/devicestatus-openaps.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/careportal-event-types.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/profile-editor-migrate.captured.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/profile-editor-migrate.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/pump-plugin-wiring.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/careportal-validate.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/devicestatus-pump.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/browser-settings.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/profile-editor-ranges.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/captured-fixtures.lint.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/profileeditor.records.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/pill-goldens.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/client-core/profile-editor-defaults-and-time.test.js": {
       "status": "pass",
-      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.8 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the locked 15.0.9 source whose generated browser bundle is byte-identical to the shipped NSCF bundle. Host-date golden fixtures run separately in their recorded America/Los_Angeles timezone; no expected values are patched."
     },
     "vendor/nightscout/tests/daterangedelete.test.js": {
       "status": "adapted",
       "reason": "Official form, preview and client validation tests run unchanged. The deployed Cloudflare action preserves the official form and profile-timezone bounds but uses bounded authenticated DELETE batches. scripts/admin-maintenance.test.mjs covers DST, confirmed totals, cancellation, malformed replies and stopping after partial failure; test/maintenance-15-0-8.test.ts covers all three real Workers collections, boundary preservation, auth, selectors and replay."
-    },
-    "vendor/nightscout/tests/loop-server.test.js": {
-      "status": "adapted",
-      "reason": "All three profile-versus-environment APNS production-selection vectors are represented in test/loop-push-contract.test.ts, alongside the existing Workers provider-token and mocked delivery contracts. The official file also runs unchanged in the server-plugin runner; no APNS message is sent."
     },
     "vendor/nightscout/tests/openaps.missingPill.test.js": {
       "status": "adapted",
@@ -968,6 +964,18 @@
     "vendor/nightscout/tests/api3.renderer.security.test.js": {
       "status": "adapted",
       "reason": "test/api3-input.test.ts represents underscore fields as elements, unsafe nested-name encoding and reserved-name collision preservation. test/api3-treatments.test.ts verifies real persisted underscore-object output returns valid element structure instead of the old serializer failure. normalizeXmlElementNames and attributePrefix=false are ported directly from the locked upstream renderer."
+    },
+    "vendor/nightscout/tests/client-core/chart-container-height-race.test.js": {
+      "status": "pass",
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the source of the verified browser bundle."
+    },
+    "vendor/nightscout/tests/client-core/devicestatus-cob.test.js": {
+      "status": "pass",
+      "reason": "Runs unchanged in scripts/run-upstream-client-contracts.mjs against the source of the verified browser bundle."
+    },
+    "vendor/nightscout/tests/loop-apns-connections.test.js": {
+      "status": "pass",
+      "reason": "Runs unchanged with the official local APNs test server in scripts/run-upstream-server-plugin-contracts.mjs. Real-device push delivery requires separate verification."
     }
   }
 }

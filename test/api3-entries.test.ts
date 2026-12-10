@@ -1250,13 +1250,9 @@ describe("API v3 Entries vertical slice", () => {
       const missing = await SELF.fetch(withTenant(
         `/api/${version}/entries/${missingId}`,
         name,
-      ));
-      expect(missing.status).toBe(500);
-      expect(await missing.json()).toEqual({
-        status: 500,
-        message: "Mongo Error",
-        description: `No such id: '${missingId}'`,
-      });
+      ), { headers: { Accept: "application/json" } });
+      expect(missing.status).toBe(200);
+      expect(await missing.json()).toEqual([]);
     }
 
     const mbgDate = base + 13 * 60_000;

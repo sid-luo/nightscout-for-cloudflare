@@ -47,7 +47,8 @@ function seed(sql: SqlStorage, mode: Mode): void {
 function originalSql(audit: Audit) {
   const legacy = audit.policy === "legacy";
   return { statement: `SELECT * FROM documents WHERE collection = ?
-    ${legacy ? "AND collection IN ('treatments','devicestatus') AND json_valid(body)" : audit.query.includeDeleted === true ? "" : "AND is_valid != 0"}
+    ${legacy ? "AND collection IN ('treatments','devicestatus') AND json_valid(body)" : ""}
+    ${audit.query.includeDeleted === true ? "" : legacy ? "AND CASE WHEN is_valid IS NULL THEN json_type(body,'$.isValid') IS NOT 'false' ELSE is_valid != 0 END" : "AND is_valid != 0"}
     ${audit.where === undefined ? "" : `AND ${audit.where}`}
     ORDER BY ${audit.order ?? (legacy ? RAW_ORDER : ORDER)} LIMIT ? OFFSET ?`,
   bindings: ["treatments", ...(audit.bindings ?? []), audit.query.limit ?? 1000, audit.query.skip ?? 0] as SqlStorageValue[] };
@@ -245,7 +246,7 @@ describe("extreme treatment reads on existing native indexes", () => {
           const candidate = measured(sql, () => materialize(sql.exec<RawRow>(`SELECT documents.*
             FROM audit_treatment_members INDEXED BY ${policy === "api3" ? "audit_members_api3" : "audit_members_date"}
             CROSS JOIN documents ON documents.collection='treatments' AND documents.id=document_id
-            WHERE event_value=? ${policy === "api3" ? "AND is_valid != 0" : "AND json_valid(body)"} AND ${CATEGORY}
+            WHERE event_value=? ${policy === "api3" ? "AND is_valid != 0" : "AND json_valid(body) AND CASE WHEN is_valid IS NULL THEN json_type(body,'$.isValid') IS NOT 'false' ELSE is_valid != 0 END"} AND ${CATEGORY}
             ORDER BY ${policy === "api3" ? "audit_treatment_members.sort_time DESC,audit_treatment_members.srv_modified DESC,document_id ASC" : "date_key DESC,document_id ASC"}
             LIMIT ? OFFSET ?`, category, category, category, audit.query.limit!, audit.query.skip!).toArray(), audit));
           expect(actual.result, audit.name).toEqual(oracle.result);

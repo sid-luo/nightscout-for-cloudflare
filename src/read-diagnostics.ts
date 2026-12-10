@@ -3,12 +3,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // Explicitly enabled for a short investigation; no counters are persisted.
 const OPERATIONS = new Set([
   "resolveHttpAuthorizationJson", "verifyAccessJwt", "listAuthorizationSubjects",
-  "getEntries", "getEntriesJson", "getLegacyEntriesResponseJson", "countLegacyDocumentsJson",
+  "getEntries", "getEntriesJson", "getLegacyEntriesResponseJson", "getLegacyEntriesWindowJson", "countLegacyDocumentsJson",
   "getSgvEntries", "getDdataSnapshotJson", "getSummaryDataJson", "getPluginPropertyContextJson",
   "getPluginPropertyResponseJson", "getEntryById", "getCurrent",
   "getLegacyDeviceStatusQueryJson", "getLegacyDeviceStatusJson", "listDocuments",
   "getLegacyProfileCurrentJson",
-  "getLegacySourcePageJson",
+  "getLegacySourcePageJson", "getLegacyCountWindowJson",
   "findDocumentByField", "findTreatmentById", "findTreatmentByIdentifier",
   "findTreatmentForApi3Read", "findTreatmentByFallback", "queryTreatments",
   "findApi3Document", "api3QueryCollection", "api3CollectionLastModified", "api3LastModifiedForCollections",

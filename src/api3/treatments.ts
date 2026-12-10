@@ -480,7 +480,8 @@ async function deleteTreatment(
   if (result.tooLarge === true) {
     return api3Status(
       413,
-      "Permanent delete has more than 128 stored revisions; compact history first",
+      permanent ? "Permanent delete exceeds the 128 stored records or revisions limit"
+        : "Delete exceeds the 128 stored records limit",
     );
   }
   return result.deleted ? api3Status(200) : api3Status(404);
@@ -611,7 +612,7 @@ async function historyTreatments(
   if (requestedFields !== undefined) {
     storageInput.fields = Array.from(new Set([
       ...requestedFields,
-      ...(collection === "entries" ? ["srvModified"] : []),
+      ...(collection === "entries" || collection === "treatments" ? ["srvModified"] : []),
       "identifier",
       "srvCreated",
       "created_at",

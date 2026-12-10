@@ -233,14 +233,14 @@ describe("deep entry read audit", () => {
                 {
                   "plan": [
                     {
-                      "detail": "SEARCH documents USING COVERING INDEX documents_collection_sort (collection=? AND sort_time>?)",
-                      "id": 6,
-                      "notused": 46,
+                      "detail": "SEARCH documents USING INDEX documents_collection_sort (collection=? AND sort_time>?)",
+                      "id": 7,
+                      "notused": 50,
                       "parent": 0,
                     },
                   ],
                   "reads": 1153,
-                  "sql": "SELECT COUNT(*) AS count FROM documents WHERE collection = 'entries' AND ('integer' IN ('integer', 'real') AND sort_time >= ?)",
+                  "sql": "SELECT COUNT(*) AS count FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND ('integer' IN ('integer', 'real') AND sort_time >= ?)",
                 },
               ],
               "reads": 1158,
@@ -251,14 +251,14 @@ describe("deep entry read audit", () => {
                 {
                   "plan": [
                     {
-                      "detail": "SEARCH documents USING COVERING INDEX documents_collection_sort (collection=? AND sort_time>?)",
-                      "id": 6,
-                      "notused": 46,
+                      "detail": "SEARCH documents USING INDEX documents_collection_sort (collection=? AND sort_time>?)",
+                      "id": 7,
+                      "notused": 50,
                       "parent": 0,
                     },
                   ],
                   "reads": 1153,
-                  "sql": "SELECT COUNT(*) AS count FROM documents WHERE collection = 'entries' AND ('integer' IN ('integer', 'real') AND sort_time >= ?)",
+                  "sql": "SELECT COUNT(*) AS count FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND ('integer' IN ('integer', 'real') AND sort_time >= ?)",
                 },
               ],
               "reads": 1158,
@@ -269,14 +269,14 @@ describe("deep entry read audit", () => {
                 {
                   "plan": [
                     {
-                      "detail": "SEARCH documents USING COVERING INDEX documents_collection_sort (collection=? AND sort_time>?)",
-                      "id": 6,
-                      "notused": 46,
+                      "detail": "SEARCH documents USING INDEX documents_collection_sort (collection=? AND sort_time>?)",
+                      "id": 7,
+                      "notused": 50,
                       "parent": 0,
                     },
                   ],
                   "reads": 1153,
-                  "sql": "SELECT COUNT(*) AS count FROM documents WHERE collection = 'entries' AND ('integer' IN ('integer', 'real') AND sort_time >= ?)",
+                  "sql": "SELECT COUNT(*) AS count FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND ('integer' IN ('integer', 'real') AND sort_time >= ?)",
                 },
               ],
               "reads": 1158,
@@ -299,13 +299,13 @@ describe("deep entry read audit", () => {
                     },
                     {
                       "detail": "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
-                      "id": 137,
+                      "id": 150,
                       "notused": 0,
                       "parent": 0,
                     },
                   ],
                   "reads": 259,
-                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 64",
+                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND ((json_type(body, '$.sgv') IN ('integer', 'real') AND json_extract(body, '$.sgv') != 0) OR (json_type(body, '$.sgv') = 'text' AND length(json_extract(body, '$.sgv')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.sgv') AS TEXT))) THEN trim(CAST(json_extract(body, '$.sgv') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.sgv') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.sgv') = 'true') AND NOT COALESCE(((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0) OR json_type(body, '$.mbg') IN ('true', 'array', 'object')), 0) ORDER BY sort_time DESC, id ASC LIMIT 64",
                 },
                 {
                   "plan": [
@@ -317,13 +317,13 @@ describe("deep entry read audit", () => {
                     },
                     {
                       "detail": "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
-                      "id": 72,
+                      "id": 85,
                       "notused": 0,
                       "parent": 0,
                     },
                   ],
                   "reads": 578,
-                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.mbg') AS TEXT))) THEN trim(CAST(json_extract(body, '$.mbg') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.mbg') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.mbg') = 'true') ORDER BY sort_time DESC, id ASC LIMIT 10",
+                  "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND COALESCE(is_valid, CASE WHEN json_valid(body) THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 0 END) != 0 AND sort_time >= ? AND ((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.mbg') AS TEXT))) THEN trim(CAST(json_extract(body, '$.mbg') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.mbg') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.mbg') = 'true') ORDER BY sort_time DESC, id ASC LIMIT 10",
                 },
               ],
               "reads": 861,

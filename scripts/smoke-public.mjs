@@ -107,14 +107,14 @@ const healthResponse = await request("/healthz", {}, false);
 checked(healthResponse.status === 200, "health status");
 equal(await healthResponse.json(), {
   status: "ok",
-  upstream: "v15.0.8",
+  upstream: "v15.0.9",
   storage: "sqlite-durable-object",
 }, "health body");
 
 const versionResponse = await request("/api/v3/version");
 checked(versionResponse.status === 200, "API3 version status");
 const version = await versionResponse.json();
-checked(version.result?.version === "15.0.8", "Nightscout version");
+checked(version.result?.version === "15.0.9", "Nightscout version");
 checked(version.result?.apiVersion === "3.0.5", "API3 version");
 
 const statusV1Response = await request("/api/v1/status.json");

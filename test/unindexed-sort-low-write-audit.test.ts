@@ -39,8 +39,8 @@ function seed(sql: SqlStorage): void {
 }
 function predicate(audit: Audit): { sql: string; bindings: SqlStorageValue[] } {
   return { sql: `collection = ? ${audit.policy === "legacy"
-    ? "AND collection IN ('treatments','devicestatus') AND json_valid(body)"
-    : audit.query.includeDeleted === true ? "" : "AND is_valid != 0"}
+    ? "AND collection IN ('treatments','devicestatus') AND json_valid(body)" : ""}
+    ${audit.query.includeDeleted === true ? "" : "AND is_valid != 0"}
     ${audit.where === undefined ? "" : `AND ${audit.where}`}`,
   bindings: ["treatments", ...(audit.bindings ?? [])] };
 }
@@ -121,7 +121,7 @@ class NativeOrderPrototype {
     let ids: string[];
     try {
       ids = JSON.parse(this.views.read(key, () => {
-        const base = audit.policy === "legacy" ? "AND json_valid(body)" : audit.query.includeDeleted === true ? "" : "AND is_valid != 0";
+        const base = (audit.policy === "legacy" ? "AND json_valid(body) " : "") + (audit.query.includeDeleted === true ? "" : "AND is_valid != 0");
         const rows = sql.exec<{ id: string }>(`SELECT id FROM documents WHERE collection = ? ${base}
           ORDER BY ${audit.order} LIMIT ?`, "treatments", MAX_IDS + 1).toArray();
         if (rows.length > MAX_IDS) throw new IncompleteOrder("more-than-5000");

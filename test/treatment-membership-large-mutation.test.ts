@@ -251,8 +251,8 @@ describe("large mutation membership read view", () => {
       {
         "deleteReads": 4,
         "deleteWrites": 2,
-        "patchReads": 5,
-        "patchWrites": 15,
+        "patchReads": 7,
+        "patchWrites": 13,
         "rollbackResidualEqual": true,
         "samples": [
           {
@@ -535,7 +535,7 @@ describe("large mutation membership read view", () => {
     expect(report).toMatchInlineSnapshot(`
       {
         "afterDeleteReads": 10,
-        "deleteReads": 18,
+        "deleteReads": 19,
         "deleteWrites": 3,
         "extraMembershipWrites": 0,
         "samples": [

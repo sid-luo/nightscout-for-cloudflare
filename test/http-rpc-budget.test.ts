@@ -124,10 +124,20 @@ it("keeps common HTTP requests within two DO calls for every supported credentia
       expect(calls).toEqual(["resolveHttpAuthorizationJson", "getLegacyDeviceStatusQueryJson"]);
     } finally { failure.mockRestore(); }
     expect(instance.getLegacyDeviceStatusQueryJson).toBe(method);
+    for (const [collection, record] of [
+      ["devicestatus", { device: "synthetic-writer", created_at: new Date().toISOString() }],
+      ["treatments", { eventType: "Note", created_at: new Date().toISOString() }],
+    ] as const) {
+      const upload = await send(`${collection}-upload`, `/api/v1/${collection}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify([record]),
+      }, modes[1]!);
+      expect(upload.status, collection).toBe(200);
+      expect(upload.rpcCount, collection).toBe(2);
+    }
     await state.storage.deleteAlarm();
     return { rows, lastModifiedQuota };
   });
-  expect(report.rows).toHaveLength(51);
+  expect(report.rows).toHaveLength(53);
   expect(report.lastModifiedQuota).toEqual({
     httpRpcCalls: 2, singleDataReads: 6, batchDataReads: 6, singleDataWrites: 0, batchDataWrites: 0,
   });

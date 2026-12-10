@@ -1,4 +1,4 @@
-import { filterDocuments, LEGACY_FIND_PARAMETER, LEGACY_SORT_PARAMETER } from "./documents";
+import { filterDocuments, requestedLegacyValidity, LEGACY_FIND_PARAMETER, LEGACY_SORT_PARAMETER } from "./documents";
 import type { JsonDocument } from "./entry-store";
 
 const MAX_CANDIDATES = 5000;
@@ -73,6 +73,7 @@ export class LegacyDeviceStatusQuery {
   readonly count: number;
   readonly isSimple: boolean;
   readonly requiresFullWindow: boolean;
+  readonly includesDeleted: boolean;
   readonly projectionFields: readonly string[];
   private readonly url: URL;
 
@@ -93,6 +94,8 @@ export class LegacyDeviceStatusQuery {
         hasSort = true;
       }
     }
+    this.includesDeleted = requestedLegacyValidity(this.url);
+    if (!this.includesDeleted) paths.add("isValid");
     this.requiresFullWindow = hasSort;
     this.projectionFields = Object.freeze([...paths].sort());
   }
@@ -124,7 +127,8 @@ export class LegacyDeviceStatusQuery {
         for (let visited = 0; visited < MAX_CANDIDATES; visited++) {
           const next = iterator.next();
           if (next.done) { ended = true; break; }
-          if (filterDocuments([next.value], this.url, 10).length > 0) {
+          if ((this.includesDeleted || next.value?.isValid !== false)
+              && filterDocuments([next.value], this.url, 10).length > 0) {
             selected.push(current!);
             if (selected.length >= this.count) break;
           }
@@ -164,6 +168,7 @@ export class LegacyDeviceStatusQuery {
       for (let visited = 0; visited < MAX_CANDIDATES; visited++) {
         const next = iterator.next();
         if (next.done) { ended = true; break; }
+        if (!this.includesDeleted && next.value?.isValid === false) continue;
         if (this.requiresFullWindow) selected.push(next.value);
         else if (filterDocuments([next.value], this.url, 10).length > 0) {
           selected.push(next.value);

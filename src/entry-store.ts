@@ -66,6 +66,7 @@ import {
   migrateDocumentWriteIndexesV29,
   migrateDocumentReadIndexesV31,
   TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL,
+  LEGACY_VISIBLE_DOCUMENT_SQL,
   DocumentQueryError,
   SqliteDocumentRepository,
   type Api3CollectionName,
@@ -93,11 +94,13 @@ import { sqliteNightscoutDatabaseStats } from "./data-loader";
 import { createTreatmentCurveFitter } from "./data/treatment-to-curve";
 import {
   filterDocuments,
+  requestedLegacyValidity,
   normalizeLegacyDeviceStatusDocument,
   parseLegacyPredictionsMaxSize,
 } from "./documents";
 import {
   migrateRealtimeAlarmNamespaceV10,
+  SqliteRealtimeSessionRepository,
   migrateRealtimeClosuresV8,
   migrateRealtimeSessions,
   migrateRealtimeRootUpdatesV11,
@@ -266,7 +269,7 @@ type EntryStoreEnv = Env
   READ_DIAGNOSTICS?: string;
 };
 
-export const ENTRY_STORE_ACTIVATION_SEAL = 34;
+export const ENTRY_STORE_ACTIVATION_SEAL = 36;
 
 const ENTRY_STORE_REQUIRED_MIGRATIONS = [
   1,
@@ -296,6 +299,7 @@ const ENTRY_STORE_REQUIRED_MIGRATIONS = [
   29,
   31,
   33,
+  35,
   ENTRY_STORE_ACTIVATION_SEAL,
 ] as const;
 
@@ -607,7 +611,7 @@ function realtimeNumericMeasurementSql(path: "$.mbg" | "$.sgv"): string {
 function realtimeSgvQuery(frame: boolean, limit: 64 | 1000): string {
   return `SELECT id, body, sort_time
        FROM documents
-       WHERE collection = 'entries'
+       WHERE collection = 'entries' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
          AND sort_time >= ?
          ${frame ? "AND sort_time <= ?" : ""}
          AND ${realtimeNumericMeasurementSql("$.sgv")}
@@ -619,7 +623,7 @@ function realtimeSgvQuery(frame: boolean, limit: 64 | 1000): string {
 function realtimeMbgQuery(frame: boolean, limit: 10 | 1000): string {
   return `SELECT id, body, sort_time
        FROM documents
-       WHERE collection = 'entries'
+       WHERE collection = 'entries' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
          AND sort_time >= ?
          ${frame ? "AND sort_time <= ?" : ""}
          AND ${realtimeNumericMeasurementSql("$.mbg")}
@@ -630,7 +634,7 @@ function realtimeMbgQuery(frame: boolean, limit: 10 | 1000): string {
 function realtimeCalQuery(frame: boolean, limit: 10 | 1000): string {
   return `SELECT id, body, sort_time
        FROM documents
-       WHERE collection = 'entries'
+       WHERE collection = 'entries' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
          AND sort_time >= ?
          ${frame ? "AND sort_time <= ?" : ""}
          AND json_extract(body, '$.type') = 'cal'
@@ -795,6 +799,23 @@ function realtimeDocumentShapeAllowed(metrics: RealtimeJsonMetrics): boolean {
     && metrics.maxStringCharacters <= REALTIME_SNAPSHOT_MAX_STRING_CHARACTERS;
 }
 
+const realtimeDedupFields: Partial<Record<RealtimeRootWriteRequest["collection"], readonly string[]>> = {
+  treatments: ["NSCLIENT_ID", "created_at", "eventType", "insulin", "carbs", "percent", "absolute", "duration"],
+  devicestatus: ["NSCLIENT_ID", "created_at"],
+  profile: ["NSCLIENT_ID", "startDate"],
+};
+
+function validRealtimeAddDocument(collection: RealtimeRootWriteRequest["collection"], doc: JsonDocument): boolean {
+  if (doc._id != null && (typeof doc._id !== "string" || doc._id.length === 0 || doc._id.length > 4096)) {
+    return false;
+  }
+  if (realtimeDedupFields[collection]?.some(key => doc[key] !== null && typeof doc[key] === "object")) {
+    return false;
+  }
+  return collection !== "treatments" || !Object.hasOwn(doc, "created_at")
+    || Number.isFinite(new Date(doc.created_at as string | number).getTime());
+}
+
 function realtimeRootWriteDocument(value: unknown): JsonDocument | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const metrics = realtimeJsonMetrics(value, true);
@@ -878,7 +899,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
   private auxiliaryTreatmentCold = true;
   private auxiliaryTreatmentBulk: { allowLearning: boolean; learningStarted: boolean } | undefined;
   private readonly legacyDeviceStatusQueries = new LegacyReadCache();
-  private readonly sourceHistorySizes = new Map<"profile" | "devicestatus", { changes: number; count: number }>();
+  private readonly sourceHistorySizes = new Map<"profile" | "devicestatus" | "activity" | "treatments", { changes: number; count: number }>();
   private legacyDeviceStatusCandidates = new LegacyDeviceStatusCandidateCache<DbDocument>();
   private api3DeviceStatusQueries = new Api3DeviceStatusQueryCache<DbDocumentV4>();
   private readonly legacyTreatmentQueries = new LegacyReadCache(
@@ -1021,6 +1042,34 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     this.ctx.storage.sql.exec("INSERT INTO _sql_schema_migrations (id) VALUES (33)");
   }
 
+  private migrateRealtimeReadAuthorityV35(): void {
+    const sql = this.ctx.storage.sql;
+    if (sqliteMigrationMarkersPresent(sql, [35])) return;
+    // Pre-15.0.9 alarm subscriptions may hold unattributed ACK grants. The
+    // old root namespace could also queue retro data or a write reply before
+    // proving read access. Reconnect only affected transient transports.
+    const sessions = sql.exec<{ sid: string }>(`
+      SELECT sid FROM realtime_alarm_connections
+      UNION
+      SELECT s.sid FROM realtime_sessions AS s
+      WHERE s.read_allowed = 0 AND s.outbound_packets > 0 AND EXISTS (
+        SELECT 1 FROM realtime_outbound_packets AS p WHERE p.sid = s.sid
+        AND (p.packet LIKE '42["retroUpdate",%' OR p.packet LIKE '43%')
+      )
+    `).toArray();
+    const repository = new SqliteRealtimeSessionRepository(this.ctx.storage);
+    for (const session of sessions) repository.deleteSessionInTransaction(session.sid);
+    // Earlier schedulers stopped after IAGE's warning window. Let an enabled
+    // installation with existing treatments discover its urgent deadline.
+    if (this.env.IAGE_ENABLE_ALERTS) {
+      const now = Date.now();
+      if (this.resolvedAutomaticNotificationRuntime(now).iage && sql.exec(
+        "SELECT 1 FROM documents WHERE collection = 'treatments' LIMIT 1",
+      ).toArray().length > 0) this.backgroundTasks().schedule(PLUGIN_NOTIFICATIONS_TASK, now, now);
+    }
+    sql.exec("INSERT INTO _sql_schema_migrations (id) VALUES (35)");
+  }
+
   private migrate(): void {
     let upgradedSealedSchema = false;
     this.ctx.storage.transactionSync(() => {
@@ -1036,7 +1085,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
         )
         .one().version;
 
-      const previouslySealed = [28, 30, 32, ENTRY_STORE_ACTIVATION_SEAL].some(seal =>
+      const previouslySealed = [28, 30, 32, 34, ENTRY_STORE_ACTIVATION_SEAL].some(seal =>
         sqliteMigrationMarkersPresent(this.ctx.storage.sql, [seal]));
       if (version >= 28 && previouslySealed && sqliteMigrationMarkersPresent(this.ctx.storage.sql,
         ENTRY_STORE_REQUIRED_MIGRATIONS.filter((id) => id < 28))) {
@@ -1046,6 +1095,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
         this.migrateWriteIndexesV29();
         this.migrateReadIndexesV31();
         this.migrateColdReadIndexesV33();
+        this.migrateRealtimeReadAuthorityV35();
         upgradedSealedSchema = true;
         return;
       }
@@ -1282,6 +1332,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       this.migrateWriteIndexesV29();
       this.migrateReadIndexesV31();
       this.migrateColdReadIndexesV33();
+      this.migrateRealtimeReadAuthorityV35();
 
       // This named, idempotent auth state is intentionally independent of the
       // numeric migration sequence. Delay-list state can safely repair itself
@@ -2415,12 +2466,12 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     const fields = this.legacyDeviceStatusCandidates.ready
       ? this.legacyDeviceStatusReadSelection().fields : "id, body, sort_time, updated_at";
     const rows = typeof id === "string"
-      ? this.ctx.storage.sql.exec<DbDocument>(
-        `SELECT ${fields} FROM documents
+      ? this.ctx.storage.sql.exec<DbDocument & { visible: number }>(
+        `SELECT ${fields}, (${LEGACY_VISIBLE_DOCUMENT_SQL}) AS visible FROM documents
          WHERE collection = 'devicestatus' AND id = ? LIMIT 2`, id,
       ).toArray()
-      : this.ctx.storage.sql.exec<DbDocument>(
-        `SELECT ${fields} FROM documents
+      : this.ctx.storage.sql.exec<DbDocument & { visible: number }>(
+        `SELECT ${fields}, (${LEGACY_VISIBLE_DOCUMENT_SQL}) AS visible FROM documents
          WHERE collection = 'devicestatus' AND identifier = ? LIMIT 2`, identity as string,
       ).toArray();
     if (rows.length !== 1) {
@@ -2428,9 +2479,15 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       this.alertDeviceStatusQueries.clear();
       this.legacyDeviceStatusCandidates.clear();
     } else {
-      this.realtimeDeviceStatusQueries.upsert(rows[0]!);
-      this.alertDeviceStatusQueries.upsert(rows[0]!, Date.now());
-      this.legacyDeviceStatusCandidates.upsert(rows[0]!);
+      const { visible, ...row } = rows[0]!;
+      if (visible) {
+        this.realtimeDeviceStatusQueries.upsert(row);
+        this.alertDeviceStatusQueries.upsert(row, Date.now());
+      } else {
+        this.realtimeDeviceStatusQueries.clear();
+        this.alertDeviceStatusQueries.clear();
+      }
+      this.legacyDeviceStatusCandidates.upsert(row);
     }
   }
 
@@ -2713,7 +2770,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       for (const row of this.ctx.storage.sql.exec<DbDocument>(
         `SELECT id, body, sort_time
          FROM documents
-         WHERE collection = 'entries'
+         WHERE collection = 'entries' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
            AND sort_time >= ?
            AND ${realtimeNumericMeasurementSql("$.mbg")}
          ORDER BY sort_time DESC, id ASC
@@ -2758,7 +2815,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       const safeFields = `CASE WHEN json_valid(body) THEN (${enabledFields}) ELSE 0 END`;
       const recentStatement = `SELECT id, body, sort_time, updated_at
          FROM documents
-         WHERE collection = 'devicestatus'
+         WHERE collection = 'devicestatus' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
            AND sort_time >= ?
            AND sort_time <= ?
            AND ${safeFields}
@@ -2777,7 +2834,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       // timestamp is also the cache's exact next activation boundary.
       const futureStatement = `SELECT id, body, sort_time, updated_at
          FROM documents
-         WHERE collection = 'devicestatus'
+         WHERE collection = 'devicestatus' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
            AND sort_time > ?
            AND ${safeFields}
          ORDER BY sort_time ASC, updated_at DESC, id ASC
@@ -2800,7 +2857,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       result.profiles = this.realtimeDocuments(
         `SELECT id, body, sort_time
          FROM documents
-         WHERE collection = 'profile'
+         WHERE collection = 'profile' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
          ORDER BY ${PROFILE_CURRENT_ORDER_BY}
          LIMIT 1`,
         [],
@@ -2815,7 +2872,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
          FROM (
            SELECT id, body, sort_time, updated_at
            FROM documents
-           WHERE collection = 'treatments'
+           WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
              AND sort_time >= ?
            ORDER BY sort_time DESC, updated_at DESC, id ASC
            LIMIT 1000
@@ -2838,7 +2895,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
         result.ageTreatments.push(...this.realtimeDocuments(
           `SELECT id, body, sort_time
            FROM documents
-           WHERE collection = 'treatments'
+           WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
              AND json_valid(body)
              AND json_type(body, '$.eventType') = 'text'
              AND ${TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL} = ?
@@ -2853,7 +2910,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
         result.ageTreatments.push(...this.realtimeDocuments(
           `SELECT id, body, sort_time
            FROM documents
-           WHERE collection = 'treatments'
+           WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
              AND json_valid(body)
              AND json_type(body, '$.eventType') = 'text'
              AND ${TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL} = ?
@@ -3495,7 +3552,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     const rows = [...this.cachedAuxiliaryRows(
       `SELECT id, body, sort_time, updated_at
        FROM documents
-       WHERE collection = 'profile'
+       WHERE collection = 'profile' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
        ORDER BY ${PROFILE_CURRENT_ORDER_BY}
        LIMIT 10`, [],
     )];
@@ -3516,7 +3573,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     if (cached !== undefined && now >= cached.at && now <= cached.expiresAt && now < cached.nextAt) {
       return cached.value;
     }
-    const predicate = `collection = 'treatments'
+    const predicate = `collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
          AND json_valid(body)
          AND json_type(body, '$.eventType') = 'text'
          AND ${TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL} = 'Profile Switch'
@@ -3552,7 +3609,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     }>(
       this.treatmentEventQuerySql(`SELECT json_extract(body, '$.profile') AS profile, sort_time
        FROM documents
-       WHERE collection = 'treatments'
+       WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
          AND json_valid(body)
          AND json_type(body, '$.eventType') = 'text'
          AND ${TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL} = 'Profile Switch'
@@ -3659,7 +3716,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     snapshot.profiles = this.realtimeDocuments(
       `SELECT id, body, sort_time
        FROM documents
-       WHERE collection = 'profile'
+       WHERE collection = 'profile' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
        ORDER BY ${PROFILE_CURRENT_ORDER_BY}
        LIMIT 1`,
       [],
@@ -3720,10 +3777,13 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     // summary uses the same budgeted SGVs, profiles and treatments as live
     // ddata. Food is loaded last and cannot affect any of those arrays.
     if (mode === "summary") return snapshot;
+    // Leave malformed legacy rows in their original position. The transport
+    // validator stops at that boundary before any later item enters the frame.
     snapshot.food = this.realtimeDocuments(
       `SELECT id, body, sort_time
        FROM documents
-       WHERE collection = 'food'
+       WHERE collection = 'food' AND COALESCE(is_valid, CASE WHEN json_valid(body)
+         THEN json_type(body, '$.isValid') IS NOT 'false' ELSE 1 END) != 0
        ORDER BY sort_time DESC, updated_at DESC
        LIMIT 5000`,
       [],
@@ -3784,7 +3844,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       const lower = now - (permanentOnly ? PROFILE_SWITCH_WINDOW_MS : RUNTIME_TREATMENT_WINDOW_MS);
       const statement = `SELECT id, body, sort_time
          FROM documents
-         WHERE collection = 'treatments'
+         WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
            AND json_valid(body)
            AND json_type(body, '$.eventType') = 'text'
            AND ${TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL} = 'Profile Switch'
@@ -3826,12 +3886,36 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     };
     if (livePermanent?.rows[0] && livePermanent.rows[0].sort_time > now) appendLatestSwitch("permanent", true);
 
+    // Reserve the loader's required switch and age markers before the ordinary
+    // window can spend the transport budget on recent notes.
+    appendLatestSwitch("permanent", frame);
+    for (const eventType of AGE_TREATMENT_EVENT_TYPES) {
+      append(this.realtimeDocuments(
+        `SELECT id, body, sort_time
+         FROM documents
+         WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
+           AND json_valid(body)
+           AND json_type(body, '$.eventType') = 'text'
+           AND ${TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL} = ?
+           AND sort_time >= ?
+           ${upperClause}
+         ORDER BY sort_time DESC, updated_at DESC, id ASC
+         LIMIT 1`,
+        frame
+          ? [eventType, now - AGE_TREATMENT_WINDOW_MS, now]
+          : [eventType, now - AGE_TREATMENT_WINDOW_MS],
+        budget,
+        normalize,
+        { priorItems: treatments.length, skipIds: seen },
+      ));
+    }
+
     const ordinary = this.realtimeDocuments(
       `SELECT id, body, sort_time
        FROM (
          SELECT id, body, sort_time, updated_at
          FROM documents
-         WHERE collection = 'treatments'
+         WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
            AND sort_time >= ?
            ${upperClause}
          ORDER BY sort_time DESC, updated_at DESC, id ASC
@@ -3851,7 +3935,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     // The live loader also sees recently uploaded, backdated treatments.
     const recentStatement = `SELECT id, body, sort_time, updated_at
          FROM documents
-         WHERE collection = 'treatments'
+         WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
            AND updated_at >= ?
          ORDER BY updated_at ASC, id ASC
          LIMIT 100`;
@@ -3886,7 +3970,6 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       }
     }
 
-    appendLatestSwitch("permanent", frame);
     if (snapshot.profiles.length > 0 && (truncated || recentTruncated)) {
       appendLatestSwitch("any", true);
       const permanent = treatments.filter(t => t.eventType === "Profile Switch" && t.duration === 0 && Number(t.mills) <= now)
@@ -3898,7 +3981,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
         // from at most one ordinary window, including any earlier tied groups.
         append(this.realtimeDocuments(
           `WITH ordinary AS (
-             SELECT id, sort_time, body FROM documents WHERE collection = 'treatments'
+             SELECT id, sort_time, body FROM documents WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
                AND sort_time >= ? AND sort_time <= ?
              ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000
            ), switches AS (
@@ -3919,26 +4002,6 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       }
     }
 
-    for (const eventType of AGE_TREATMENT_EVENT_TYPES) {
-      append(this.realtimeDocuments(
-        `SELECT id, body, sort_time
-         FROM documents
-         WHERE collection = 'treatments'
-           AND json_valid(body)
-           AND json_type(body, '$.eventType') = 'text'
-           AND ${TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL} = ?
-           AND sort_time >= ?
-           ${upperClause}
-         ORDER BY sort_time DESC, updated_at DESC, id ASC
-         LIMIT 1`,
-        frame
-          ? [eventType, now - AGE_TREATMENT_WINDOW_MS, now]
-          : [eventType, now - AGE_TREATMENT_WINDOW_MS],
-        budget,
-        normalize,
-        { priorItems: treatments.length, skipIds: seen },
-      ));
-    }
     treatments.sort((left, right) => {
       const timeOrder = Number(left.mills) - Number(right.mills);
       if (timeOrder || left._id === right._id) return timeOrder;
@@ -4047,7 +4110,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     context.profiles = this.realtimeDocuments(
       `SELECT id, body, sort_time
        FROM documents
-       WHERE collection = 'profile'
+       WHERE collection = 'profile' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
        ORDER BY ${PROFILE_CURRENT_ORDER_BY}
        LIMIT 1`,
       [],
@@ -4078,7 +4141,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     appendTreatments(this.realtimeDocuments(
       `SELECT id, body, sort_time
        FROM documents
-       WHERE collection = 'treatments'
+       WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
          AND json_valid(body)
          AND json_type(body, '$.eventType') = 'text'
          AND ${TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL} = 'Profile Switch'
@@ -4099,7 +4162,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       appendTreatments(this.realtimeDocuments(
         `SELECT id, body, sort_time
          FROM documents
-         WHERE collection = 'treatments'
+         WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
            AND json_valid(body)
            AND json_type(body, '$.eventType') = 'text'
            AND ${TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL} = ?
@@ -4121,7 +4184,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
        FROM (
          SELECT id, body, sort_time, updated_at
          FROM documents
-         WHERE collection = 'treatments'
+         WHERE collection = 'treatments' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
            AND sort_time >= ?
            AND sort_time <= ?
          ORDER BY sort_time DESC, updated_at DESC, id ASC
@@ -4193,7 +4256,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     const lower = now - REALTIME_DEVICE_STATUS_WINDOW_MS;
     const statement = `SELECT id, body, sort_time, updated_at
        FROM documents
-       WHERE collection = 'devicestatus'
+       WHERE collection = 'devicestatus' AND ${LEGACY_VISIBLE_DOCUMENT_SQL}
          AND sort_time >= ?
          ${frame ? "AND sort_time <= ?" : ""}
        ORDER BY sort_time DESC, updated_at DESC`;
@@ -4443,13 +4506,15 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
         return { acknowledgement: [], changed: false };
       }
 
-      // v15.0.8 validates and purifies the entire batch before any write.
+      // Validate and purify the entire batch before any write.
       // Preserve item-local database failure semantics after this preflight.
       const prepared: JsonDocument[] = [];
       try {
         for (const value of values) {
           const document = realtimeRootWriteDocument(value);
-          if (document === null) return { acknowledgement: [], changed: false };
+          if (document === null || !validRealtimeAddDocument(request.collection, document)) {
+            return { acknowledgement: { result: "Invalid data" }, changed: false };
+          }
           if (request.collection === "profile") validateLegacyProfileStartDate(document);
           prepared.push(sanitizeStoredDocument(document));
         }
@@ -4464,6 +4529,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
             request.collection,
             document,
             request.receivedAt,
+            request.readAllowed,
           );
           documents.push(...result.documents);
           changed ||= result.changed;
@@ -4476,40 +4542,22 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     }
 
     if (request.event === "dbRemove") {
-      let changed = false;
-      try {
-        changed = repository.deleteWebsocketRootDocument(
-          request.collection,
-          request.id,
-        );
-      } catch {
-        // dbRemove acknowledges optimistically before its async Mongo result.
-      }
+      const changed = repository.deleteWebsocketRootDocument(request.collection, request.id);
       return { acknowledgement: { result: "success" }, changed };
     }
 
     const fields = realtimeRootWriteDocument(request.data);
-    if (fields === null) {
-      return { acknowledgement: { result: "success" }, changed: false };
-    }
-    let changed = false;
-    try {
-      changed = request.event === "dbUpdate"
-        ? repository.updateWebsocketRootDocument(request.collection, request.id, fields)
-        : repository.unsetWebsocketRootDocument(request.collection, request.id, fields);
-    } catch {
-      // dbUpdate and dbUpdateUnset expose the same optimistic success ACK when
-      // Mongo rejects the asynchronous update operation.
-    }
+    if (fields === null) return { acknowledgement: { result: "Invalid data" }, changed: false };
+    const changed = request.event === "dbUpdate"
+      ? repository.updateWebsocketRootDocument(request.collection, request.id, fields)
+      : repository.unsetWebsocketRootDocument(request.collection, request.id, fields);
     return { acknowledgement: { result: "success" }, changed };
   }
 
   private async realtimeAlarmAuthorize(
     message: Record<string, unknown>,
   ): Promise<RealtimeAlarmAuthorization | null> {
-    // Locked AlarmSocket gives the accessToken branch priority over all web
-    // credentials and requires only that the subject exists. A successful
-    // native subscription may ACK alarms regardless of the subject's roles.
+    let groups: string[][] | null;
     if (message.accessToken) {
       if (
         typeof message.accessToken !== "string"
@@ -4520,19 +4568,20 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       const subjectJson = await this.resolveAuthorizationSubject(
         JSON.stringify([message.accessToken]),
       );
-      return subjectJson === null ? null : { mode: "accessToken" };
+      if (subjectJson === null) return null;
+      const subject = JSON.parse(subjectJson) as JsonDocument;
+      groups = await this.realtimePermissionGroups(subject.roles);
+    } else {
+      const presentsCredential = [message.secret, message.jwtToken, message.token].some(
+        value => Boolean(value) && value !== "null",
+      );
+      groups = presentsCredential
+        ? await this.realtimeCredentialPermissionGroups(message.secret, message.jwtToken)
+        : await this.realtimePermissionGroups([]);
     }
-
-    // The currently ported settings surface locks
-    // authenticationPromptOnLoad=false, so missing web credentials resolve the
-    // tenant's default roles exactly like the upstream web-client branch.
-    const groups = await this.realtimeCredentialPermissionGroups(
-      message.secret,
-      message.jwtToken,
-    );
     if (groups === null) return null;
     return {
-      mode: "web",
+      mode: message.accessToken ? "accessToken" : "web",
       read: permissionGroupsAllow(groups, "api:*:read"),
       ack: permissionGroupsAllow(groups, "notifications:*:ack"),
     };
@@ -5141,9 +5190,15 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     return this.documentRepository().queryLegacyEntries(query).map(toPublicEntry);
   }
 
-  async getEntriesJson(query: HistoryQuery): Promise<string> {
+  async getLegacyEntriesWindowJson(query: HistoryQuery): Promise<string> {
+    return this.getEntriesJson(query, true);
+  }
+
+  async getEntriesJson(query: HistoryQuery, completeWindow = false): Promise<string> {
     try {
-      return JSON.stringify({ ok: true, result: await this.getEntries(query) });
+      const result = completeWindow ? this.documentRepository().queryLegacyEntries(query, true).map(toPublicEntry)
+        : await this.getEntries(query);
+      return JSON.stringify({ ok: true, result });
     } catch (error) {
       const queryStatus = error instanceof DocumentQueryError
         ? error.code === "QUERY_SCAN_LIMIT" ? 413 : 400
@@ -5390,6 +5445,10 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
   async getLegacyDeviceStatusQueryJson(search: string): Promise<string> {
     const query = new LegacyDeviceStatusQuery(search);
     if (query.isSimple) return this.getLegacyDeviceStatusJson(query.count);
+    return this.readLegacyDeviceStatusCandidates(query);
+  }
+
+  private readLegacyDeviceStatusCandidates(query: LegacyDeviceStatusQuery): string {
     const load = () => {
       const { fields, source } = this.legacyDeviceStatusReadSelection();
       return this.ctx.storage.sql.exec<DbDocument>(
@@ -5439,6 +5498,13 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
 
   async getLegacySourcePageJson(collection: "profile" | "devicestatus", search: string): Promise<string | null> {
     if (collection !== "profile" && collection !== "devicestatus") throw new Error("unsupported source collection");
+    return this.getLegacyCountWindowJson(collection, search);
+  }
+
+  async getLegacyCountWindowJson(
+    collection: "profile" | "devicestatus" | "activity" | "treatments", search: string, uuidHandling = true,
+  ): Promise<string | null> {
+    if (collection !== "profile" && collection !== "devicestatus" && collection !== "activity" && collection !== "treatments") throw new Error("unsupported window collection");
     const sql = this.ctx.storage.sql;
     const changes = sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n;
     const previous = this.sourceHistorySizes.get(collection);
@@ -5455,17 +5521,19 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     }
     if (count > 5000) return null;
     if (collection === "devicestatus") return this.getLegacyDeviceStatusQueryJson(search);
+    if (collection === "treatments") return this.queryLegacyTreatmentsWithUuidHandling(search, uuidHandling);
     const url = new URL("https://source.invalid/api/v1/profiles.json");
     url.search = search;
-    const documents = JSON.parse(await this.listDocuments("profile")) as JsonDocument[];
-    return JSON.stringify(filterDocuments(documents, url, 10));
+    const documents = JSON.parse(await this.listDocuments(collection)) as JsonDocument[];
+    const visible = collection === "profile" && !requestedLegacyValidity(url)
+      ? documents.filter(row => row.isValid !== false) : documents;
+    return JSON.stringify(filterDocuments(visible, url, 10));
   }
 
   async getLegacyDeviceStatusJson(limit: number): Promise<string> {
     const boundedLimit = Math.max(1, Math.min(5000, Math.trunc(limit)));
     return this.legacyDeviceStatusQueries.read(String(boundedLimit), () => {
-      // Match listDocuments exactly, including soft-deleted records and ties.
-      // Generic legacy filters still run against the original 5,000-row prefix.
+      // The common live prefix needs only the requested number of rows.
       const documents = this.legacyDeviceStatusCandidates.read(boundedLimit, () => {
         const { fields, source } = this.legacyDeviceStatusReadSelection();
         return this.ctx.storage.sql.exec<DbDocument>(
@@ -5473,6 +5541,9 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
            ORDER BY sort_time DESC, updated_at DESC LIMIT ?`, boundedLimit,
         ).toArray();
       }).map(toDocument);
+      if (documents.some(document => document?.isValid === false)) {
+        return this.readLegacyDeviceStatusCandidates(new LegacyDeviceStatusQuery(`?count=${boundedLimit}`));
+      }
       return JSON.stringify(documents);
     });
   }
@@ -5501,13 +5572,13 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
         WHERE collection='profile' AND json_valid(body)
         ORDER BY json_extract(body, '$.startDate') DESC, id DESC LIMIT 1`).toArray()[0];
       const value = row === undefined ? null : toDocument(row);
-      return JSON.stringify(value ?? null);
+      return value?.isValid === false ? undefined : JSON.stringify(value ?? null);
     });
-    if (current !== undefined) return current.value;
+    if (current?.value !== undefined) return current.value;
     // A partial or unsupported proof retains the entire old 5,000-row parse
     // and its exact error behavior before selecting current.
     const documents = JSON.parse(await this.listDocuments("profile")) as JsonDocument[];
-    return JSON.stringify(documents[0] ?? null);
+    return JSON.stringify(documents.find(row => row.isValid !== false) ?? null);
   }
 
   async listDocuments(collection: DocumentCollection, limit = 5000): Promise<string> {
