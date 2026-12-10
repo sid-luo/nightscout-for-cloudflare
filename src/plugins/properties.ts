@@ -127,8 +127,8 @@ function parsePluginTreatments(value: unknown, now: number): RealtimeDocument[] 
     .map((candidate) => candidate.document);
 }
 
-export function parsePluginPropertyContext(json: string, now: number): PluginPropertyContext {
-  const value = JSON.parse(json) as Partial<PluginPropertyContext>;
+export function parsePluginPropertyContext(source: string | Partial<PluginPropertyContext>, now: number): PluginPropertyContext {
+  const value = typeof source === "string" ? JSON.parse(source) as Partial<PluginPropertyContext> : source;
   return {
     sgvs: Array.isArray(value.sgvs) ? value.sgvs : [],
     mbgs: Array.isArray(value.mbgs) ? value.mbgs : [],

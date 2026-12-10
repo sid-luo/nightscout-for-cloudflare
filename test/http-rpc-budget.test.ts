@@ -4,6 +4,8 @@ import { expect, it, vi } from "vitest";
 import worker from "../src/index";
 import type { EntryStore } from "../src/entry-store";
 import type { AuthorizationResolution, HttpAuthorizationRequest } from "../src/http-authorization";
+import { handleApi3LastModified } from "../src/api3/treatments";
+import { measureDiagnosticRead } from "../src/read-diagnostics";
 
 // Diagnostic fixture: count only calls crossing Worker -> DO, not this.method().
 // It records no real credentials, patient data, endpoint names or identifiers.
@@ -69,6 +71,14 @@ it("keeps common HTTP requests within two DO calls for every supported credentia
     for (let repeat = 0; repeat < 3; repeat++) {
       expect((await send(`warm-status-${repeat}`, paths[0]!)).rpcCount).toBe(2);
     }
+    for (const [path, dataCalls] of [
+      ["/pebble", ["getPluginPropertyResponseJson"]],
+      ["/api/v2/summary", ["getSummaryDataJson"]],
+    ] as const) {
+      const result = await send(path, path);
+      expect(result.status).toBe(200);
+      expect(result.calls).toEqual(["resolveHttpAuthorizationJson", ...dataCalls]);
+    }
     const created = await send("entry-upload", "/api/v1/entries", { method: "POST",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify([
         { type: "sgv", sgv: 110, date: Date.now(), dateString: new Date().toISOString(), device: "synthetic" },
@@ -82,6 +92,20 @@ it("keeps common HTTP requests within two DO calls for every supported credentia
     const api3 = await send("api3-entries", "/api/v3/entries", {}, modes[3]!);
     expect(api3.status).toBe(200);
     expect(api3.rpcCount).toBe(2);
+    const modified = await send("api3-last-modified", "/api/v3/lastModified", {}, modes[3]!);
+    expect(modified.status).toBe(200);
+    expect(JSON.parse(modified.body).result.collections).toEqual({ entries: expect.any(Number) });
+    expect(modified.calls).toEqual(["resolveHttpAuthorizationJson", "api3LastModifiedForCollections"]);
+    const readable = ["devicestatus", "entries", "food", "profile", "settings", "treatments"] as const;
+    const singleReads = await measureDiagnosticRead(state.storage.sql, "api3CollectionLastModified", async () => {
+      for (const collection of readable) await instance.api3CollectionLastModified(collection);
+    }, crypto.randomUUID());
+    const batchedReads = await measureDiagnosticRead(state.storage.sql, "api3LastModifiedForCollections",
+      () => instance.api3LastModifiedForCollections([...readable]), crypto.randomUUID());
+    expect(batchedReads.value).toEqual(JSON.parse(modified.body).result.collections);
+    const lastModifiedQuota = { httpRpcCalls: modified.rpcCount,
+      singleDataReads: singleReads.measurement.rowsRead, batchDataReads: batchedReads.measurement.rowsRead,
+      singleDataWrites: singleReads.measurement.rowsWritten, batchDataWrites: batchedReads.measurement.rowsWritten };
     expect((await send("invalid-secret", paths[0]!, { headers: { "api-secret": "synthetic-invalid" } })).status).toBe(401);
     expect((await send("invalid-bearer", paths[0]!, { headers: { Authorization: "Bearer synthetic-invalid" } })).status).toBe(401);
     const handshake = await send("socket-handshake", "/socket.io/?EIO=4&transport=polling");
@@ -101,10 +125,39 @@ it("keeps common HTTP requests within two DO calls for every supported credentia
     } finally { failure.mockRestore(); }
     expect(instance.getLegacyDeviceStatusQueryJson).toBe(method);
     await state.storage.deleteAlarm();
-    return rows;
+    return { rows, lastModifiedQuota };
   });
-  expect(report).toHaveLength(48);
+  expect(report.rows).toHaveLength(51);
+  expect(report.lastModifiedQuota).toEqual({
+    httpRpcCalls: 2, singleDataReads: 6, batchDataReads: 6, singleDataWrites: 0, batchDataWrites: 0,
+  });
 }, 30_000);
+
+it("keeps lastModified permissions and old-isolate fallback scoped to the requested collections", async () => {
+  const combined = vi.fn(async () => ({ entries: 123 }));
+  const single = vi.fn(async (collection: string) => collection === "entries" ? 123 : null);
+  const store = { api3LastModifiedForCollections: combined, api3CollectionLastModified: single } as unknown as DurableObjectStub<EntryStore>;
+  const read = (permissions: string[]) => handleApi3LastModified(store, { sub: "reader", permissionGroups: [permissions] });
+  const permissions = ["api:entries:read", "api:treatments:read"];
+  expect(await (await read([])).json()).toMatchObject({ result: { collections: {} } });
+  expect(combined).not.toHaveBeenCalled();
+  expect(await (await read(permissions)).json()).toMatchObject({ result: { collections: { entries: 123 } } });
+  expect(combined).toHaveBeenCalledWith(["entries", "treatments"]);
+  expect(single).not.toHaveBeenCalled();
+
+  for (const message of [
+    'RPC receiver does not implement the method "api3LastModifiedForCollections".',
+    "Unsupported diagnostic read operation",
+  ]) {
+    combined.mockRejectedValueOnce(new Error(message));
+    expect(await (await read(permissions)).json()).toMatchObject({ result: { collections: { entries: 123 } } });
+    expect(single.mock.calls).toEqual([["entries"], ["treatments"]]);
+    single.mockClear();
+  }
+  combined.mockRejectedValueOnce(new Error("storage unavailable"));
+  await expect(read(permissions)).rejects.toThrow("storage unavailable");
+  expect(single).not.toHaveBeenCalled();
+});
 
 it("shares only request-local credential reads and preserves independent status query authorization", async () => {
   const stub = env.ENTRY_STORE.getByName(`request-auth-reuse-${crypto.randomUUID()}`);

@@ -1,9 +1,7 @@
-import { filterDocuments } from "./documents";
+import { filterDocuments, LEGACY_FIND_PARAMETER, LEGACY_SORT_PARAMETER } from "./documents";
 import type { JsonDocument } from "./entry-store";
 
 const MAX_CANDIDATES = 5000;
-const FIND_PARAMETER = /^find\[([A-Za-z0-9_.-]+)\](?:\[(\$gt|\$gte|\$lt|\$lte|\$ne|\$exists|\$in)\])?$/;
-const SORT_PARAMETER = /^sort\[([A-Za-z0-9_.-]+)\]$/;
 
 interface ProjectionPath {
   terminal: boolean;
@@ -85,15 +83,17 @@ export class LegacyDeviceStatusQuery {
     this.count = Number(this.url.searchParams.get("count") ?? "10");
     this.isSimple = ![...this.url.searchParams.keys()].some(key => key.startsWith("find[") || key.startsWith("sort["));
     const paths = new Set<string>();
-    let selectedSort: string | undefined;
+    let hasSort = false;
     for (const [key, value] of this.url.searchParams) {
-      const find = FIND_PARAMETER.exec(key);
+      const find = LEGACY_FIND_PARAMETER.exec(key);
       if (find !== null) paths.add(find[1]!);
-      const sort = SORT_PARAMETER.exec(key);
-      if (sort !== null && (value === "1" || value === "-1")) selectedSort = sort[1]!;
+      const sort = LEGACY_SORT_PARAMETER.exec(key);
+      if (sort !== null && (value === "1" || value === "-1")) {
+        paths.add(sort[1]!);
+        hasSort = true;
+      }
     }
-    this.requiresFullWindow = selectedSort !== undefined;
-    if (selectedSort !== undefined) paths.add(selectedSort);
+    this.requiresFullWindow = hasSort;
     this.projectionFields = Object.freeze([...paths].sort());
   }
 

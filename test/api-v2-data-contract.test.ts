@@ -1,5 +1,6 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
 import { parseEntryPayload } from "../src/model";
 import { buildNightscoutSummary } from "../src/api2/summary";
 import type { RealtimeSnapshot } from "../src/realtime/session-service";
@@ -503,6 +504,69 @@ describe("locked Nightscout v15.0.7 v2 data contracts", () => {
       treatments: { treatments: [{ carbs: 12 }] },
       profile: { timezone: "Asia/Shanghai", basal: [] },
       state: { iob: null, cob: null, bwp: null },
+    });
+  });
+
+  it("serves the same summary without loading unrelated Activity samples", async () => {
+    const stub = env.ENTRY_STORE.getByName(tenant("summary-read-budget"));
+    await runInDurableObject(stub, async (instance, state) => {
+      const now = Date.now();
+      const iso = new Date(now - 60_000).toISOString();
+      await instance.putEntries(parseEntryPayload([{ date: now - 60_000, sgv: 137 }]));
+      await instance.createDocuments("treatments", JSON.stringify([{ created_at: iso, carbs: 12, eventType: "Meal Bolus" }]));
+      state.storage.transactionSync(() => {
+        for (let i = 0; i < 450; i++) {
+          const at = now - (i + 1) * 60_000;
+          const body = JSON.stringify({ created_at: new Date(at).toISOString(), steps: i });
+          state.storage.sql.exec(`INSERT INTO documents
+            (collection, id, sort_time, body, created_at, updated_at)
+            VALUES ('activity', ?, ?, ?, ?, ?)`, String(i), at, body, at, at);
+        }
+      });
+      const request = async (legacy: boolean) => {
+        const calls: string[] = [];
+        const forward = new Proxy(instance, { get(target, key) {
+          if (legacy && key === "getSummaryDataJson") return undefined;
+          const value = Reflect.get(target, key, target);
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            calls.push(String(key));
+            return Reflect.apply(value, target, args);
+          };
+        } });
+        const configured = { ...env, ENTRY_STORE: { getByName: () => forward } } as unknown as Parameters<typeof worker.fetch>[1];
+        const execute = state.storage.sql.exec.bind(state.storage.sql);
+        const cursors: { activity: boolean; cursor: SqlStorageCursor<Record<string, SqlStorageValue>> }[] = [];
+        const spy = vi.spyOn(state.storage.sql, "exec").mockImplementation((sql, ...bindings) => {
+          const cursor = execute(sql, ...bindings);
+          cursors.push({ activity: sql.includes("collection = 'activity'"), cursor });
+          return cursor;
+        });
+        try {
+          const response = await worker.fetch(new Request("https://summary.test/api/v2/summary?hours=6"), configured);
+          expect(response.status).toBe(200);
+          const body = await response.text();
+          const activityReads = cursors.filter(row => row.activity).reduce((n, row) => n + row.cursor.rowsRead, 0);
+          const writes = cursors.reduce((n, row) => n + row.cursor.rowsWritten, 0);
+          return { body, calls, activityReads, writes };
+        } finally {
+          spy.mockRestore();
+        }
+      };
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      try {
+        const original = await request(true);
+        const current = await request(false);
+        expect(current.body).toBe(original.body);
+        for (const { calls, activityReads, writes } of [original, current])
+          console.log("SUMMARY_ACTIVITY=" + JSON.stringify({ calls, activityReads, writes }));
+        expect(original.activityReads).toBeGreaterThanOrEqual(450);
+        expect(current.activityReads).toBe(0);
+        expect(current.writes).toBe(0);
+        expect(current.calls).toHaveLength(original.calls.length - 1);
+      } finally {
+        clock.mockRestore();
+      }
     });
   });
 });

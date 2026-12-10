@@ -20,6 +20,29 @@ describe('durable source jobs', () => {
     await runInDurableObject(stub, async (_instance, state) => { expect(await state.storage.getAlarm()).toBeNull(); expect(await state.storage.get(key)).toBeUndefined(); });
   });
 
+  it('reinitializes an enabled record with the current fingerprint but no tenant', async () => {
+    const tenant = name('source-missing-owner');
+    await runInDurableObject(env.SOURCE_CONNECTOR.getByName(tenant), async (_instance, state) => {
+      const config = { ...env, ENABLE: 'connect', CONNECT_SOURCE: 'nightscout', CONNECT_SOURCE_ENDPOINT: 'https://synthetic.example.test' };
+      const job = new SourceConnector(state, config);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 600_000);
+      try {
+        await job.reconcile(tenant);
+        const first = (await state.storage.get<{ tenant?: string; generation: string; nextDue: number }>(key))!;
+        delete first.tenant;
+        await state.storage.put(key, first);
+        await job.reconcile(tenant);
+        const repaired = (await state.storage.get<typeof first>(key))!;
+        expect(repaired.tenant).toBe(tenant);
+        expect(repaired.generation).not.toBe(first.generation);
+        expect(await state.storage.getAlarm()).toBe(repaired.nextDue);
+      } finally {
+        clock.mockRestore();
+        await state.storage.deleteAlarm();
+      }
+    });
+  });
+
   it('persists source progress, resumes without duplicate records, and isolates tenants', async () => {
     const tenant = name('source-resume'), stub = env.SOURCE_CONNECTOR.getByName(tenant);
     const date = Date.now() - 60_000;
@@ -82,6 +105,14 @@ describe('durable source jobs', () => {
       } finally { for (const k of Object.keys(surface.env)) if (!(k in before)) delete (surface.env as unknown as Record<string, unknown>)[k]; Object.assign(surface.env, before); await state.storage.deleteAlarm(); }
     });
     expect(await env.ENTRY_STORE.getByName(tenant).getEntries({ count: 10, filters: [], sort: [{ field: "date", direction: "desc" as const }] })).toHaveLength(1);
+    await runInDurableObject(env.ENTRY_STORE.getByName(tenant), (_instance, state) => {
+      expect(state.storage.sql.exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM document_changes WHERE collection = 'entries'",
+      ).one().n).toBe(1);
+      expect(state.storage.sql.exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM documents WHERE collection = 'treatments'",
+      ).one().n).toBe(1);
+    });
   });
 });
 

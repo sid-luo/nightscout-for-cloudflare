@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
-import { SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { runInDurableObject, SELF } from "cloudflare:test";
+import { describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { parseEntryPayload, parseLegacyEntryPayload } from "../src/model";
 
@@ -256,14 +256,18 @@ describe("API v1/v2 Entries uploader and read contract", () => {
   it("commits an ordered batch prefix, stops at the first conflict, and returns Mongo's error envelope", async () => {
     const name = tenant("v1-partial");
     const existingId = "aaaaaaaaaaaaaaaaaaaaaaaa";
+    const prefixId = "bbbbbbbbbbbbbbbbbbbbbbbb";
+    const repairedId = "cccccccccccccccccccccccc";
+    const suffixId = "dddddddddddddddddddddddd";
     const base = Math.floor((Date.now() - 20 * 60_000) / 1_000) * 1_000;
     expect((await post(name, { _id: existingId, ...entry("partial-existing", base) })).status).toBe(200);
 
-    const failed = await post(name, [
-      entry("partial-prefix", base + 60_000, { sgv: 121 }),
+    const batch = [
+      { _id: prefixId, ...entry("partial-prefix", base + 180_000, { sgv: 121 }) },
       { _id: existingId, ...entry("partial-conflict", base + 120_000, { sgv: 122 }) },
-      entry("partial-suffix", base + 180_000, { sgv: 123 }),
-    ]);
+      { _id: suffixId, ...entry("partial-suffix", base + 60_000, { sgv: 123 }) },
+    ];
+    const failed = await post(name, batch);
     expect(failed.status).toBe(500);
     expect(await failed.json()).toEqual({
       status: 500,
@@ -277,6 +281,67 @@ describe("API v1/v2 Entries uploader and read contract", () => {
     ));
     const identifiers = (await saved.json<JsonObject[]>()).map((row) => row.identifier);
     expect(identifiers).toEqual(["partial-prefix", "partial-existing"]);
+
+    expect((await post(name, batch)).status).toBe(500);
+    const corrected = await post(name, [batch[0], { ...batch[1], _id: repairedId }, batch[2]]);
+    expect(corrected.status).toBe(200);
+    expect((await corrected.json<JsonObject[]>()).map(row => row._id)).toEqual([prefixId, repairedId, suffixId]);
+    const final = await SELF.fetch(withTenant(`/api/v1/entries.json?count=10&find[date][$gte]=${base}`, name));
+    expect((await final.json<JsonObject[]>()).map(row => row._id)).toEqual([prefixId, repairedId, suffixId, existingId]);
+  });
+
+  it("publishes only committed batches and accepts authorized empty uploads when writes are blocked", async () => {
+    const name = tenant("empty-entry-upload");
+    await runInDurableObject(env.ENTRY_STORE.getByName(name), async instance => {
+      const internal = instance as unknown as {
+        publishRootDataUpdate(): Promise<void>;
+        enterStorageWriteQuotaMode(error: Error): boolean;
+      };
+      const id = "aaaaaaaaaaaaaaaaaaaaaaaa";
+      const date = Date.now();
+      const existing = { _id: id, date, sgv: 110 };
+      const conflict = { ...existing, date: date - 1_000 };
+      const prefix = { date: date + 1_000, sgv: 120 };
+      await instance.putEntries(parseLegacyEntryPayload([existing]));
+      const publish = vi.spyOn(internal, "publishRootDataUpdate");
+      const upload = vi.spyOn(instance, "putEntriesJson");
+      try {
+        const counts = [];
+        for (const rows of [[], [conflict], [prefix, conflict]]) {
+          const result = JSON.parse(await instance.putEntriesJson(parseLegacyEntryPayload(rows)));
+          expect(result.ok).toBe(rows.length === 0);
+          counts.push(publish.mock.calls.length);
+          publish.mockClear();
+        }
+        expect(internal.enterStorageWriteQuotaMode(new Error("Exceeded allowed rows written in Durable Objects free tier."))).toBe(true);
+        const configured = { ...env, AUTH_DEFAULT_ROLES: "readable", ENTRY_STORE: { getByName: () => instance } } as unknown as Parameters<typeof worker.fetch>[1];
+        const digest = await secretDigest();
+        const send = (path: string, body: unknown, signed: boolean) => worker.fetch(new Request(withTenant(path, name), {
+          method: "POST", headers: { "Content-Type": "application/json", ...(signed ? { "api-secret": digest } : {}) },
+          body: JSON.stringify(body),
+        }), configured);
+        upload.mockClear();
+        const denied = await send("/api/v1/entries", [], false);
+        const list = await send("/api/v1/entries", [], true);
+        const single = await send("/api/v2/entries", { device: "sensor" }, true);
+        const writesForEmpty = upload.mock.calls.length;
+        console.log("EMPTY_ENTRIES=" + JSON.stringify({ counts, denied: denied.status, list: list.status, single: single.status, writesForEmpty }));
+        expect(counts).toEqual([0, 0, 1]);
+        expect(denied.status).toBe(401);
+        expect([list.status, single.status]).toEqual([200, 200]);
+        expect(await list.text()).toBe("[]");
+        expect(await single.text()).toBe("[]");
+        expect(writesForEmpty).toBe(0);
+        const direct = { inserted: 0, duplicates: 0, entriesJson: "[]" };
+        expect(await instance.putEntries([])).toEqual(direct);
+        expect(JSON.parse(await instance.putEntriesJson([]))).toEqual({ ok: true, result: direct });
+        expect((await send("/api/v2/entries", [prefix], true)).status).toBe(503);
+        expect(publish).not.toHaveBeenCalled();
+      } finally {
+        upload.mockRestore();
+        publish.mockRestore();
+      }
+    });
   });
 
   it("supports preview, recursive upload sanitization, missing array dates, and urlencoded string dates", async () => {
@@ -458,6 +523,63 @@ describe("API v1/v2 Entries uploader and read contract", () => {
       meta: { source: "nested-form" },
       tags: ["one", "two"],
     }]);
+  });
+
+  it("keeps authentication fields out of every stored entry and upload acknowledgement", async () => {
+    const name = tenant("v1-batch-credentials");
+    const date = Date.now() - 120_000;
+    const uploads = [
+      { path: "/api/v1/entries", headers: {}, secret: await secretDigest() },
+      { path: "/api/v2/entries.json", headers: { "api-secret": await secretDigest() }, secret: "unused" },
+    ] as const;
+    for (const [index, { path, headers, secret }] of uploads.entries()) {
+      const rows = [0, 1].map((offset) => ({
+        date: date + index * 60_000 + offset, sgv: 120, secret, token: "unused",
+        meta: { token: "sensor-metadata" },
+      }));
+      const response = await SELF.fetch(withTenant(path, name), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(rows),
+      });
+      expect(response.status).toBe(200);
+      const saved = await response.json<JsonObject[]>();
+      expect(saved).toHaveLength(2);
+      for (const [position, row] of saved.entries()) {
+        const read = await SELF.fetch(withTenant(`/api/v1/entries/${row._id}.json`, name));
+        expect(read.status).toBe(200);
+        const [stored] = await read.json<JsonObject[]>();
+        for (const value of [row, stored]) {
+          expect(value).toMatchObject({ date: rows[position]!.date, sgv: 120, meta: { token: "sensor-metadata" } });
+          expect(value).not.toHaveProperty("secret");
+          expect(value).not.toHaveProperty("token");
+        }
+      }
+    }
+  });
+
+  it("rejects invalid upload shapes, timestamps and oversized markup before writing the batch", async () => {
+    const name = tenant("v2-invalid-upload");
+    const valid = entry("valid-prefix", Date.now() - 60_000);
+    for (const payload of [
+      null, "invalid", 123, false, [valid, null],
+      [valid, { date: Number.MAX_SAFE_INTEGER, sgv: 120 }],
+      { date: -Number.MAX_SAFE_INTEGER, dateString: valid.dateString, sgv: 120 },
+      [valid, { ...valid, notes: "<p>" + "a".repeat(64 * 1024) + "</p>" }],
+    ]) {
+      const response = await post(name, payload, "/api/v2/entries");
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { code: "invalid_entry" } });
+    }
+    const saved = await SELF.fetch(withTenant("/api/v2/entries.json", name));
+    expect(await saved.json()).toEqual([]);
+    for (const path of ["/api/v1/entries", "/api/v1/entries/preview"]) {
+      const noDate = await post(name, { sgv: 120 }, path);
+      expect(noDate.status).toBe(200);
+      expect(await noDate.json()).toEqual([]);
+      const malformed = await post(name, [valid, 123], path);
+      expect(malformed.status).toBe(400);
+    }
   });
 
   it("accepts xDrip's 300-item recovery batch while preserving order and per-position IDs", async () => {

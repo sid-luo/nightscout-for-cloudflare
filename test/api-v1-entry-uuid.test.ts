@@ -229,5 +229,11 @@ describe("locked Entry UUID _id handling", () => {
         identifier: uuid,
       }),
     ]);
+    const bare = await SELF.fetch(endpoint(`/api/v1/entries.json?find[_id]=${uuid}`, name));
+    expect(await bare.json()).toMatchObject([{ identifier: uuid }]);
+    const explicit = await SELF.fetch(endpoint(`/api/v1/entries.json?find[_id][$eq]=${uuid}`, name));
+    expect(await explicit.json()).toEqual([]);
+    const counted = await SELF.fetch(endpoint(`/api/v1/count/entries/where.json?find[_id][$eq]=${uuid}`, name));
+    expect(await counted.json()).toEqual([]);
   });
 });

@@ -164,6 +164,58 @@ async function result<T = unknown>(response: Response): Promise<T> {
 }
 
 describe("API v3 Entries vertical slice", () => {
+  it("omits historical upload credentials from reads and removes them when an entry is rewritten", async () => {
+    const name = tenant("entry-historical-credentials");
+    const identifier = "historical-upload";
+    const date = Date.now() - 60_000;
+    const uploaded = await v1Post(name, entry(identifier, date, { metadata: { token: "sensor-label" } }));
+    const [{ _id: id }] = await uploaded.json<[{ _id: string }]>();
+    const stub = env.ENTRY_STORE.getByName(name);
+    await runInDurableObject(stub, (_instance, state) => {
+      // Reproduce the stored shape from an earlier version, before readback.
+      state.storage.sql.exec(
+        "UPDATE documents SET body = json_set(body, '$.secret', 'old-form-value', '$.token', 'old-token-value') WHERE collection = 'entries' AND id = ?",
+        id,
+      );
+    });
+    await evictDurableObject(stub);
+
+    for (const path of [
+      "/api/v1/entries.json", "/api/v2/entries/current.json",
+      `/api/v1/entries/${id}.json`, "/api/v2/slice/entries/device/sgv/simulator.json",
+    ]) {
+      const response = await SELF.fetch(withTenant(path, name));
+      expect(response.status).toBe(200);
+      const rows = await response.json<JsonObject[]>();
+      expect(rows).toMatchObject([{ _id: id, metadata: { token: "sensor-label" } }]);
+      expect(rows[0]).not.toHaveProperty("secret");
+      expect(rows[0]).not.toHaveProperty("token");
+    }
+    const jwt = await issueSubject(name, "History reader", ["api:entries:read"]);
+    const fields = "fields=identifier,sgv,secret,token";
+    for (const path of [`/api/v3/entries?${fields}`, `/api/v3/entries/history/${date - 1}?${fields}`]) {
+      const rows = await result<JsonObject[]>(await api3Fetch(name, jwt, path));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ identifier, sgv: 120 });
+      expect(rows[0]).not.toHaveProperty("secret");
+      expect(rows[0]).not.toHaveProperty("token");
+    }
+    const selected = await result<JsonObject>(await api3Fetch(name, jwt, `/api/v3/entries/${identifier}?${fields}`));
+    expect(selected).toEqual({ identifier, sgv: 120 });
+    expect(await result(await api3Fetch(name, jwt, "/api/v3/entries?secret%24eq=old-form-value"))).toEqual([]);
+
+    expect((await v1Post(name, entry(identifier, date, { sgv: 125 }))).status).toBe(200);
+    await runInDurableObject(stub, (_instance, state) => {
+      const stored = state.storage.sql.exec<{ body: string }>(
+        "SELECT body FROM documents WHERE collection = 'entries' AND id = ?", id,
+      ).one();
+      const document = JSON.parse(stored.body);
+      expect(document).toMatchObject({ sgv: 125, metadata: { token: "sensor-label" } });
+      expect(document).not.toHaveProperty("secret");
+      expect(document).not.toHaveProperty("token");
+    });
+  });
+
   it("requires JWT Bearer auth and collection-specific permissions", async () => {
     const name = tenant("api3-entry-auth");
     const date = Date.now() - 60_000;
@@ -372,6 +424,46 @@ describe("API v3 Entries vertical slice", () => {
       srvCreated: secondDate,
       srvModified: secondDate,
     }]);
+  });
+
+  it("preserves the Entries history cursor across field projections and backfilled sample times", async () => {
+    const name = tenant("entry-projected-history");
+    const jwt = await issueSubject(name, "History sync", ["api:entries:create", "api:entries:read"]);
+    const first = Date.UTC(2026, 7, 1, 1, 0, 0, 123);
+    const second = first + 300_000;
+    expect((await v1Post(name, [
+      entry("legacy-first", first, { sgv: 101 }),
+      entry("legacy-second", second, { sgv: 102 }),
+    ])).status).toBe(200);
+    const created = await api3Fetch(name, jwt, "/api/v3/entries",
+      jsonMutation("POST", entry("backfilled", first - 3_600_000, { sgv: 103 })));
+    expect(created.status).toBe(201);
+    const modern = (await created.json<{ lastModified: number }>()).lastModified;
+    expect(modern).toBeGreaterThan(second);
+
+    async function page(since: number, limit: number, values: number[], cursor: number | null) {
+      const path = `/api/v3/entries/history/${since}?limit=${limit}`;
+      const full = await api3Fetch(name, jwt, path);
+      expect((await result<JsonObject[]>(full)).map(row => row.sgv)).toEqual(values);
+      expect(full.headers.get("ETag")).toBe(cursor === null ? null : `W/"${cursor}"`);
+      expect(full.headers.get("Last-Modified")).toBe(cursor === null ? null : new Date(cursor).toUTCString());
+
+      const projected = await api3Fetch(name, jwt, path + "&fields=sgv");
+      expect(await result(projected)).toEqual(values.map(sgv => ({ sgv })));
+      const head = await api3Fetch(name, jwt, path + "&fields=sgv", { method: "HEAD" });
+      expect(head.status).toBe(200);
+      expect(await head.text()).toBe("");
+      for (const header of ["ETag", "Last-Modified"]) {
+        expect(projected.headers.get(header)).toBe(full.headers.get(header));
+        expect(head.headers.get(header)).toBe(full.headers.get(header));
+      }
+      return Number(projected.headers.get("ETag")?.slice(3, -1));
+    }
+    let cursor = await page(first - 1, 1, [101], first);
+    await page(cursor, 2, [102, 103], modern);
+    cursor = await page(cursor, 1, [102], second);
+    cursor = await page(cursor, 1, [103], modern);
+    await page(cursor, 1, [], null);
   });
 
   it("runs search, create, read, PUT, PATCH, history, lastModified, formats, and deletes", async () => {

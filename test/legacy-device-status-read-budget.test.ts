@@ -78,6 +78,53 @@ async function measure<T>(storage: DurableObjectStorage, action: () => Promise<T
 }
 
 describe("legacy REST device status read budget", () => {
+  it("keeps a sparse device filter cheap across repeated watcher polls and new uploads", async () => {
+    const stub = env.ENTRY_STORE.getByName(`rare-device-watcher-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, async (instance: EntryStore, state) => {
+      const now = Date.now();
+      const query = "?find[device]=older-uploader&count=1";
+      state.storage.sql.exec(`WITH RECURSIVE rows(n) AS (
+        VALUES(0) UNION ALL SELECT n + 1 FROM rows WHERE n < 2399
+      ) INSERT INTO documents(collection, id, body, sort_time, created_at, updated_at)
+        SELECT 'devicestatus', printf('%024x', n), json_object('_id', printf('%024x', n),
+          'device', CASE WHEN n IN (101, 201) THEN 'older-uploader' WHEN n = 0 THEN 'tail-uploader' ELSE 'active-uploader' END,
+          'date', ? + n), ? + n, ? + n, ? + n FROM rows`, now - 2400, now - 2400, now - 2400, now - 2400);
+      const samples: { stage: string; reads: number; writes: number }[] = [];
+      const uploads: { device: string; reads: number; writes: number }[] = [];
+      const upload = async (device: string, at: number) => {
+        const result = await measure(state.storage, () => instance.createDocuments("devicestatus", JSON.stringify([
+          { device, created_at: new Date(at).toISOString() },
+        ])));
+        uploads.push({ device, reads: result.reads, writes: result.writes });
+        return JSON.parse(result.result)[0]._id as string;
+      };
+      const check = async (stage: string, search = query) => {
+        const result = await measure(state.storage, () => read(instance, search));
+        expect(result.result).toEqual(oracle(state.storage, search));
+        samples.push({ stage, reads: result.reads, writes: result.writes });
+      };
+      await check("cold");
+      await check("repeat");
+      await upload("active-uploader", now + 1);
+      await check("unrelated upload");
+      // A partial projection can answer only when it contains enough matches.
+      await check("larger count", query.replace("count=1", "count=2"));
+      await check("larger count repeat", query.replace("count=1", "count=2"));
+      const latest = await upload("older-uploader", now + 2);
+      await check("matching upload");
+      // The unknown suffix can contain the only match, or the sort winner.
+      await check("different value", query.replace("older-uploader", "tail-uploader"));
+      await check("sorted", query + "&sort[date]=1");
+      expect(await instance.deleteDocuments("devicestatus", [latest])).toBe(1);
+      await check("after delete");
+      console.info("SPARSE_WATCHER", JSON.stringify({ samples, uploads }));
+      expect(samples[0]!.reads).toBeGreaterThan(2000);
+      for (const sample of samples.filter(item => ["repeat", "unrelated upload", "larger count repeat", "matching upload"].includes(item.stage))) {
+        expect(sample.reads, sample.stage).toBeLessThan(16);
+      }
+      expect(samples.every(sample => sample.writes === 0)).toBe(true);
+    });
+  });
   it("pushes small counts to storage without changing response content, on cold and repeated reads", async () => {
     const stub = env.ENTRY_STORE.getByName(`legacy-status-budget-${crypto.randomUUID()}`);
     const samples = await runInDurableObject(stub, async (instance: EntryStore, state) => {

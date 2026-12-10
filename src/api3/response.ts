@@ -23,6 +23,7 @@ export function nightscoutCorsHeaders(): Record<string, string> {
       "Last-Modified",
       "If-Modified-Since",
       "If-Unmodified-Since",
+      "X-NSCF-History-Cursor",
     ].join(", "),
   };
 }

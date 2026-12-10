@@ -6,12 +6,103 @@ import {
   entryStoreSchemaIsActivationReady,
   entryStoreSchemaSupportsCoreReadOnly,
   entryStoreSchemaSupportsReadOnly,
-  type EntryStore,
+  EntryStore,
 } from "../src/entry-store";
 import { SqliteRealtimeSessionRepository } from "../src/realtime/session-repository";
 import { RealtimeSessionError } from "../src/realtime/session-service";
+import worker from "../src/index";
 
 describe("SQLite write-quota read-only fallback", () => {
+  it("propagates an unavailable schema read during cold activation without starting a migration", async () => {
+    const stub = env.ENTRY_STORE.getByName(`quota-schema-preflight-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const error = new Error("Exceeded allowed rows read in Durable Objects free tier.");
+      const ddl: string[] = [];
+      const execute = state.storage.sql.exec.bind(state.storage.sql);
+      const sql = vi.spyOn(state.storage.sql, "exec").mockImplementation((statement, ...bindings) => {
+        if (/^\s*SELECT\b/i.test(statement)) throw error;
+        if (/^\s*(?:CREATE|ALTER|INSERT|UPDATE|DELETE|DROP)\b/i.test(statement)) ddl.push(statement);
+        return execute(statement, ...bindings);
+      });
+      let ready: Promise<unknown> | undefined;
+      const block = vi.spyOn(state, "blockConcurrencyWhile").mockImplementation(action => {
+        const work = action();
+        ready = work;
+        return work;
+      });
+      try {
+        new EntryStore(state, env);
+        await expect(ready).rejects.toBe(error);
+        expect(ddl).toEqual([]);
+      } finally {
+        block.mockRestore();
+        sql.mockRestore();
+      }
+    });
+  });
+  it("rejects another tenant's JWT after eviction without creating a local signing key", async () => {
+    const issuer = env.ENTRY_STORE.getByName(`quota-jwt-issuer-${crypto.randomUUID()}`);
+    const { token } = JSON.parse(await issuer.issueAccessJwt("synthetic-account"));
+    const targetName = `quota-jwt-fresh-${crypto.randomUUID()}`;
+    const target = env.ENTRY_STORE.getByName(targetName);
+    await target.nightscoutHttpStatus(Date.now());
+    await evictDurableObject(target);
+    await runInDurableObject(target, async (instance: EntryStore, state) => {
+      const sql = state.storage.sql;
+      const exec = sql.exec.bind(sql);
+      let signingKeyWrites = 0;
+      const guard = vi.spyOn(sql, "exec").mockImplementation((statement, ...bindings) => {
+        if (/^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement)) {
+          if (statement.includes("tenant_secrets")) signingKeyWrites++;
+          throw new Error("Exceeded allowed rows written in Durable Objects free tier.");
+        }
+        return exec(statement, ...bindings);
+      });
+      try {
+        const response = await worker.fetch(new Request(`https://example.test/api/v3/status?tenant=${targetName}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }), { ASSETS: env.ASSETS, ENTRY_STORE: { getByName: () => instance } } as unknown as
+          Parameters<typeof worker.fetch>[1]);
+        expect(response.status).toBe(401);
+        expect(response.headers.has("Retry-After")).toBe(false);
+        expect(signingKeyWrites).toBe(0);
+        expect(await instance.listAuthorizationSubjects()).toBe("[]");
+        expect(signingKeyWrites).toBe(0);
+      } finally {
+        guard.mockRestore();
+      }
+    });
+  });
+  it("serves permitted HTTP reads when reconciling the authorization alarm reaches write quota", async () => {
+    const tenant = `quota-auth-alarm-${crypto.randomUUID()}`;
+    await runInDurableObject(env.ENTRY_STORE.getByName(tenant), async (instance: EntryStore, state) => {
+      const now = Date.now();
+      const ip = "198.51.100.7";
+      await instance.authorizationFailed(ip, now, 40);
+      await state.storage.deleteAlarm();
+      const alarm = vi.spyOn(state.storage, "setAlarm").mockRejectedValue(
+        new Error("Exceeded allowed rows written in Durable Objects free tier."),
+      );
+      const app = { ASSETS: env.ASSETS, API_SECRET: "local-synthetic-secret", AUTH_DEFAULT_ROLES: "readable",
+        ENTRY_STORE: { getByName: () => instance } } as unknown as Parameters<typeof worker.fetch>[1];
+      const read = (path: string) => worker.fetch(new Request(`https://example.test${path}?tenant=${tenant}`, {
+        headers: { "CF-Connecting-IP": "198.51.100.8" },
+      }), app);
+      try {
+        const status = await read("/api/v1/status.json");
+        expect(status.status).toBe(200);
+        expect(await status.json()).toMatchObject({ status: "ok" });
+        const devices = await read("/api/v2/devicestatus.json");
+        expect(devices.status).toBe(200);
+        expect(await devices.json()).toEqual([]);
+        expect((await read("/api/v2/authorization/subjects")).status).toBe(401);
+        expect(await instance.authorizationDelay(ip, now)).toBe(40);
+        expect(alarm).toHaveBeenCalledOnce();
+      } finally {
+        alarm.mockRestore();
+      }
+    });
+  });
   it("does not rerun migrations after an activation seal survives eviction", async () => {
     const stub = env.ENTRY_STORE.getByName(
       `quota-sealed-eviction-${crypto.randomUUID().slice(0, 8)}`,

@@ -1548,9 +1548,9 @@ object as well as every out-of-scope product binding.
 - The narrow realtime shadow stores numeric SGV/MBG only in its historical
   20–600 columns; the canonical v1 document no longer rejects an upstream
   uploader value solely for falling outside that range.
-- Ordinary Entries detail count defaults to 10 and is capped at 10,000. The
-  separate aggregate count returns one SQL-derived result and is not subject
-  to that result cap; long detail exports still require date partitioning.
+- Ordinary v1/v2 Entries detail queries default to 10 records (or the
+  configured cap if lower). In this beta, `ENTRIES_MAX_COUNT` defaults to
+  50,000. The separate aggregate count returns one SQL-derived result.
 - Entries unindexed/dateString candidates are capped at 10,000 with controlled
   HTTP 413; synchronous deletion and stored-revision cleanup are capped at 128.
 - Legacy Entries pattern utilities accept at most eight expanded prefixes, 256

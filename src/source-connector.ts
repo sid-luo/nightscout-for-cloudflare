@@ -6,6 +6,7 @@ import { resolveSourceConfig, type SourceConfig, type SourceEnvironment } from '
 import { ConnectorError, digest } from './connectors/http';
 import { readGlooko } from './connectors/glooko';
 import { readLinkUp, readNightscout, type SourceProgress, type SourceResult } from './connectors/sources';
+import { durableObjectDailyQuotaCode, durableObjectWriteQuotaResetAt } from './platform-errors';
 
 interface ConnectorEnv extends SourceEnvironment { ENTRY_STORE: DurableObjectNamespace<EntryStore> }
 interface RecordState {
@@ -23,9 +24,13 @@ export class SourceConnector extends DurableObject<ConnectorEnv> {
     const fingerprint = resolution.enabled ? await digest(JSON.stringify(resolution.config)) : '';
     await this.ctx.storage.transaction(async tx => {
       const current = await tx.get<RecordState>(KEY);
-      if (current && current.tenant !== tenant) throw new Error('connector tenant mismatch');
-      if (!resolution.enabled) { await tx.delete(KEY); await tx.deleteAlarm(); return; }
-      if (!current || current.fingerprint !== fingerprint || current.version !== 1) {
+      if (typeof current?.tenant === 'string' && TENANT.test(current.tenant) && current.tenant !== tenant) throw new Error('connector tenant mismatch');
+      if (!resolution.enabled) {
+        if (current !== undefined) await tx.delete(KEY);
+        if (await tx.getAlarm() !== null) await tx.deleteAlarm();
+        return;
+      }
+      if (!current || current.tenant !== tenant || current.fingerprint !== fingerprint || current.version !== 1) {
         const state: RecordState = { version: 1, tenant, generation: crypto.randomUUID(), fingerprint, source: resolution.config.source,
           progress: { cursors: {} }, hashes: {}, nextDue: Date.now() + 1,
           lastAttempt: null, lastSuccess: null, failures: 0, error: null };
@@ -38,11 +43,14 @@ export class SourceConnector extends DurableObject<ConnectorEnv> {
     await this.reconcile(tenant);
     const resolution = resolveSourceConfig(this.env);
     const state = await this.ctx.storage.get<RecordState>(KEY);
+    const windowRetryAt = state?.progress.windowRetryAt;
+    const allDeferred = windowRetryAt && resolution.enabled && resolution.config.source === 'nightscout'
+      && resolution.config.collections.every(collection => collection in windowRetryAt);
     return JSON.stringify({ enabled: resolution.enabled, source: resolution.enabled ? resolution.config.source : null,
-      state: !resolution.enabled ? resolution.error ? 'configuration_error' : 'disabled' : state?.failures ? 'backoff' : state?.lastSuccess ? 'ok' : 'idle',
+      state: !resolution.enabled ? resolution.error ? 'configuration_error' : 'disabled' : state?.failures || allDeferred ? 'backoff' : windowRetryAt ? 'partial' : state?.lastSuccess ? 'ok' : 'idle',
       configurationError: !resolution.enabled ? resolution.error : undefined,
       lastAttemptAt: state?.lastAttempt ?? null, lastSuccessAt: state?.lastSuccess ?? null,
-      consecutiveFailures: state?.failures ?? 0, lastErrorCode: state?.error ?? null, nextAttemptAt: state?.nextDue ?? null });
+      consecutiveFailures: state?.failures ?? 0, lastErrorCode: state?.error ?? null, ...(windowRetryAt ? { windowRetryAt } : {}), nextAttemptAt: state?.nextDue ?? null });
   }
 
   private async current(expected: RecordState): Promise<boolean> {
@@ -50,9 +58,9 @@ export class SourceConnector extends DurableObject<ConnectorEnv> {
     return state?.generation === expected.generation && state.tenant === expected.tenant;
   }
 
-  private async ingest(config: SourceConfig, expected: RecordState, result: SourceResult): Promise<RecordState> {
-    const state = structuredClone(expected);
-    const store = this.env.ENTRY_STORE.getByName(expected.tenant);
+  private async ingest(config: SourceConfig, state: RecordState, result: SourceResult): Promise<void> {
+    const store = this.env.ENTRY_STORE.getByName(state.tenant);
+    const cursors = { ...state.progress.cursors };
     // Stable identity excludes passwords/session tokens, preserving deduplication
     // after a credential rotation or process eviction.
     const identity = JSON.stringify([config.source, config.endpoint.split('?')[0],
@@ -60,8 +68,9 @@ export class SourceConnector extends DurableObject<ConnectorEnv> {
     for (const batch of result.batches) {
       if (batch.documents.length > 10000) throw new ConnectorError('batch_too_large');
       for (let start = 0; start < batch.documents.length; start += 100) {
-        if (!await this.current(expected)) throw new ConnectorError('configuration_changed');
+        if (!await this.current(state)) throw new ConnectorError('configuration_changed');
         const changed: Record<string, unknown>[] = [];
+        const pendingHashes = new Map<string, string>();
         for (const value of batch.documents.slice(start, start + 100)) {
           const doc = { ...value };
           const key = String(doc._id || doc._sourceId || (batch.collection === 'entries' ? doc.date : JSON.stringify([doc.created_at, doc.eventTime, doc.eventType, doc.insulin, doc.carbs, doc.rate])));
@@ -69,7 +78,10 @@ export class SourceConnector extends DurableObject<ConnectorEnv> {
           delete doc._sourceId;
           doc._id = id;
           const hash = await digest(JSON.stringify(doc));
-          if (state.hashes[id] !== hash) { changed.push(doc); state.hashes[id] = hash; }
+          if ((pendingHashes.get(id) ?? state.hashes[id]) !== hash) {
+            changed.push(doc);
+            pendingHashes.set(id, hash);
+          }
         }
         if (changed.length) {
           if (batch.collection === 'entries') {
@@ -83,15 +95,21 @@ export class SourceConnector extends DurableObject<ConnectorEnv> {
             const parsed = parseDocumentPayload(changed, collection, false);
             await store.saveDocuments(collection, JSON.stringify(parsed.documents));
           }
+          // A failed ordered call can have committed a prefix. Retry the
+          // unacknowledged chunk with its stable IDs; retain older successes.
+          for (const [id, hash] of pendingHashes) state.hashes[id] = hash;
         }
       }
       // A page cursor advances only after all of its documents are stored.
-      if (batch.cursor) state.progress.cursors[batch.collection] = batch.cursor;
+      if (batch.cursor) cursors[batch.collection] = batch.cursor;
     }
+    // Preserve the last successful fetch position if a later collection failed.
+    // A replay can still pick up source edits while skipping acknowledged values.
+    state.progress.cursors = cursors;
+    if (result.windowRetryAt) state.progress.windowRetryAt = result.windowRetryAt;
+    else delete state.progress.windowRetryAt;
     if (result.session) state.progress.session = result.session;
     else delete state.progress.session;
-    state.hashes = Object.fromEntries(Object.entries(state.hashes).slice(-2000));
-    return state;
   }
 
   override async alarm(): Promise<void> {
@@ -106,23 +124,31 @@ export class SourceConnector extends DurableObject<ConnectorEnv> {
     // A persistent retry remains scheduled if the worker is interrupted after
     // external I/O. Replaying a page uses deterministic document identifiers.
     await this.ctx.storage.setAlarm(now + 150_000);
-    let updated = structuredClone(expected);
+    const updated = structuredClone(expected);
     try {
       const { config } = resolution;
       const result = config.source === 'nightscout' ? await readNightscout(config, expected.progress, now, fetch)
         : config.source === 'linkup' ? await readLinkUp(config, expected.progress, now, fetch)
           : await readGlooko(config, expected.progress, now, fetch);
-      updated = await this.ingest(config, expected, result);
-      updated.lastSuccess = now; updated.failures = 0; updated.error = null;
-      updated.nextDue = now + config.interval;
+      await this.ingest(config, updated, result);
+      if (!result.windowRetryAt || result.batches.length) updated.lastSuccess = now;
+      updated.failures = 0;
+      updated.error = result.windowRetryAt ? 'source_history_window_exceeded' : null;
+      updated.nextDue = result.windowRetryAt && !result.batches.length
+        ? Math.min(...Object.values(result.windowRetryAt)) : now + config.interval;
     } catch (error) {
-      updated.error = error instanceof ConnectorError ? error.code : 'internal_error';
+      const quota = durableObjectDailyQuotaCode(error);
+      updated.error = quota ?? (error instanceof ConnectorError ? error.code : 'internal_error');
       updated.failures = Math.min(1000, expected.failures + 1);
       if (updated.error === 'authentication_failed') delete updated.progress.session;
       const base = updated.error === 'authentication_failed' || updated.error === 'two_factor_required' ? 1800_000 : 150_000;
-      updated.nextDue = now + Math.min(6 * 3600_000, base * 2 ** Math.min(8, updated.failures - 1));
+      const backoffAt = now + Math.min(6 * 3600_000, base * 2 ** Math.min(8, updated.failures - 1));
+      updated.nextDue = quota === null
+        ? Math.max(backoffAt, error instanceof ConnectorError ? error.retryAt ?? 0 : 0)
+        : durableObjectWriteQuotaResetAt(Date.now());
     }
     updated.lastAttempt = now;
+    updated.hashes = Object.fromEntries(Object.entries(updated.hashes).slice(-2000));
     await this.ctx.storage.transaction(async tx => {
       const current = await tx.get<RecordState>(KEY);
       if (current?.generation !== expected.generation) return;

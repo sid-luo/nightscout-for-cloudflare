@@ -92,8 +92,9 @@ import {
   calculatePluginProperties,
   loadPluginPropertyContext,
   parsePluginPropertyContext,
+  type PluginPropertyContext,
 } from "./plugins/properties";
-import { buildNightscoutPebbleResponse } from "./pebble";
+import { buildNightscoutPebbleResponse, type PebbleHistory } from "./pebble";
 import {
   LoopPushError,
   prepareLoopPush,
@@ -1568,7 +1569,8 @@ function legacyMongoDocumentQuery(
           ? operand.map(legacyFilterValue)
           : String(operand).split(",").map((item) => legacyFilterValue(item.trim()))
         : legacyFilterValue(operand);
-      filters.push({ field, operator: mapped, value: converted });
+      filters.push({ field, operator: mapped, value: converted,
+        ...(field === "_id" && mapped === "eq" ? { literalId: true } : {}) });
     }
   }
 
@@ -1681,10 +1683,27 @@ async function queryLegacyPatternEntries(
   if (type !== undefined) countProbe.searchParams.set("find[type]", type);
   countProbe.searchParams.set("find[dateString][$gte]", "0000");
   const requestedCount = parseHistoryQuery(countProbe, env.ENTRIES_MAX_COUNT).count;
-  const candidateCount = plan.patterns.length === 1 && plan.patterns[0] === ""
-    ? requestedCount
-    : MAX_LEGACY_PATTERN_CANDIDATES;
+  const simplePrefix = plan.patterns.length === 1 && plan.patterns[0] === "";
+  const literalExpansion = plan.prefixes.length > 1 && plan.prefixes.length === plan.patterns.length
+    && plan.prefixes.every((prefix, i) => /^[A-Za-z0-9:_-]+$/.test(prefix) && plan.patterns[i] === `^${prefix}`);
+  const probeBoundary = literalExpansion && requestedCount + 1 < MAX_LEGACY_PATTERN_CANDIDATES;
+  const candidateCount = simplePrefix ? requestedCount : probeBoundary ? requestedCount + 1 : MAX_LEGACY_PATTERN_CANDIDATES;
+  const compiled: RegExp[] = [];
   const store = env.ENTRY_STORE.getByName(resolveTenant(request, url));
+  async function readWindow(query: ReturnType<typeof parseHistoryQuery>): Promise<PublicEntry[]> {
+    const decision = JSON.parse(await store.getEntriesJson(query)) as
+      | { ok: true; result: PublicEntry[] }
+      | { ok: false; status?: number; message: string };
+    if (decision.ok) return decision.result;
+    if (decision.status === 400 || decision.status === 413) {
+      throw new ApiError(
+        decision.status,
+        decision.status === 413 ? "entry_query_limit" : "invalid_query",
+        decision.message,
+      );
+    }
+    throw new Error(decision.message);
+  }
   const merged = new Map<string, PublicEntry>();
   for (const prefix of plan.prefixes) {
     if (prefix === ".*") {
@@ -1705,22 +1724,18 @@ async function queryLegacyPatternEntries(
     // The user's count was checked above. This internal query retains the
     // separate pattern candidate budget even when the configured max is lower.
     const query = parseHistoryQuery(queryUrl, candidateCount);
-    const decision = JSON.parse(await store.getEntriesJson(query)) as
-      | { ok: true; result: PublicEntry[] }
-      | { ok: false; status?: number; message: string };
-    if (!decision.ok) {
-      if (decision.status === 400 || decision.status === 413) {
-        throw new ApiError(
-          decision.status,
-          decision.status === 413 ? "entry_query_limit" : "invalid_query",
-          decision.message,
-        );
-      }
-      throw new Error(decision.message);
+    let rows = await readWindow(query);
+    // SQL orders equal dates by descending storage ID, while the merge uses
+    // ascending locale order. Keep the original candidate set if the limit
+    // splits a date group, including the historical 10,000-row cutoff.
+    if (probeBoundary && rows.length === candidateCount && rows[requestedCount - 1]!.date === rows[requestedCount]!.date) {
+      rows = await readWindow({ ...query, count: MAX_LEGACY_PATTERN_CANDIDATES });
     }
-    for (const entry of decision.result) {
+    for (const entry of rows) {
       const dateString = entry.dateString;
-      if (typeof dateString !== "string" || !legacyPatternMatches(dateString, plan)) continue;
+      if (typeof dateString !== "string" || !dateString.startsWith(prefix)) continue;
+      if (!simplePrefix && !literalExpansion
+        && !plan.patterns.some((source, i) => (compiled[i] ??= new RegExp(source)).test(dateString))) continue;
       merged.set(entry._id, entry);
     }
   }
@@ -1838,24 +1853,49 @@ async function legacyEntriesResponse(
   return JSON.stringify({ ...JSON.parse(await store.getEntriesJson(query)), contextLastModified });
 }
 
-async function pluginPropertyResponse(store: DurableObjectStub<EntryStore>, now: number) {
+type PluginResponseStatus = {
+  settings?: { units?: unknown; enable?: unknown };
+  extendedSettings?: Record<string, unknown>;
+  runtimeState?: unknown;
+};
+
+async function pluginPropertyResponse(store: DurableObjectStub<EntryStore>, now: number, pebbleCount = 1) {
   if (typeof store.getPluginPropertyResponseJson === "function") {
     try {
-      const result = JSON.parse(await store.getPluginPropertyResponseJson(now)) as {
-        context: unknown;
-        status: { settings?: { units?: unknown; enable?: unknown }; extendedSettings?: Record<string, unknown>; runtimeState?: unknown };
+      const result = JSON.parse(await store.getPluginPropertyResponseJson(now, pebbleCount)) as {
+        context: PluginPropertyContext;
+        pebbleHistory?: PebbleHistory;
+        status: PluginResponseStatus;
       };
-      return [parsePluginPropertyContext(JSON.stringify(result.context), now), result.status] as const;
+      return [parsePluginPropertyContext(result.context, now), result.status, result.pebbleHistory] as const;
     } catch (error) {
       if (!isMissingDurableObjectRpcMethod(error, "getPluginPropertyResponseJson")) throw error;
     }
   }
   return Promise.all([
     loadPluginPropertyContext(store, now),
-    store.nightscoutHttpStatus(now).then((value) => JSON.parse(value) as {
-      settings?: { units?: unknown; enable?: unknown }; extendedSettings?: Record<string, unknown>; runtimeState?: unknown;
-    }),
+    store.nightscoutHttpStatus(now).then((value) => JSON.parse(value) as PluginResponseStatus),
   ]);
+}
+
+async function summaryData(store: DurableObjectStub<EntryStore>, now: number) {
+  if (typeof store.getSummaryDataJson === "function") {
+    try {
+      const data = JSON.parse(await store.getSummaryDataJson(now)) as {
+        snapshot: Parameters<typeof buildNightscoutSummary>[0];
+        context: PluginPropertyContext;
+        status: PluginResponseStatus;
+      };
+      return { ...data, context: parsePluginPropertyContext(data.context, now) };
+    } catch (error) {
+      if (!isMissingDurableObjectRpcMethod(error, "getSummaryDataJson")
+        && !(error instanceof Error && error.message === "Unsupported diagnostic read operation")) throw error;
+    }
+  }
+  const [snapshot, [context, status]] = await Promise.all([
+    store.getDdataSnapshotJson(now, false), pluginPropertyResponse(store, now),
+  ]);
+  return { snapshot: JSON.parse(snapshot), context, status };
 }
 
 async function handleEntriesApi(
@@ -2100,8 +2140,9 @@ async function handleEntriesApi(
       ["api:entries:read", "api:entries:create"],
       payload,
     );
-    const store = env.ENTRY_STORE.getByName(tenant);
     const entries = parseLegacyEntryPayload(payload, env.ENTRIES_MAX_BATCH_SIZE);
+    if (entries.length === 0) return legacyEntryJson([]);
+    const store = env.ENTRY_STORE.getByName(tenant);
     const decision = JSON.parse(await store.putEntriesJson(entries)) as
       | { ok: true; result: { entriesJson: string } }
       | { ok: false; message: string };
@@ -2316,6 +2357,29 @@ function legacyDeviceStatusCandidateLimit(url: URL): number {
   return Math.min(count, 5000);
 }
 
+function isSourceHistoryPage(url: URL, requested: CollectionRoute["requested"]): boolean {
+  const params = url.searchParams;
+  if (params.get("nscfSourcePage") !== "1" || (requested !== "profiles" && requested !== "devicestatus")) return false;
+  const field = requested === "profiles" ? "startDate" : "created_at";
+  const count = Number(params.get("count"));
+  if (!Number.isInteger(count) || count < 1 || count > 100) return false;
+  if (params.getAll("count").length !== 1 || params.getAll("nscfSourcePage").length !== 1
+    || [...params.keys()].some(key => !key.startsWith("find[") && !key.startsWith("sort[")
+      && !["count", "nscfSourcePage", "tenant", "token"].includes(key))) return false;
+  const filters = [...params].filter(([key]) => key.startsWith("find["));
+  const sorts = [...params].filter(([key]) => key.startsWith("sort["));
+  if (sorts.length !== 2 || sorts[0]![0] !== `sort[${field}]` || sorts[0]![1] !== "1"
+    || sorts[1]![0] !== "sort[_id]" || sorts[1]![1] !== "1") return false;
+  const time = filters.find(([key]) => key.startsWith(`find[${field}]`));
+  if (!time) return false;
+  const millis = Date.parse(time[1]);
+  if (!Number.isFinite(millis) || new Date(millis).toISOString() !== time[1]) return false;
+  if (time[0] === `find[${field}]`) {
+    return filters.length === 2 && filters.some(([key, value]) => key === "find[_id][$gt]" && /^[0-9a-f]{24}$/i.test(value));
+  }
+  return filters.length === 1 && (time[0] === `find[${field}][$gte]` || time[0] === `find[${field}][$gt]`);
+}
+
 async function legacyDeviceStatusResponse(store: DurableObjectStub<EntryStore>, limit: number): Promise<string> {
   if (typeof store.getLegacyDeviceStatusJson === "function") {
     try {
@@ -2355,9 +2419,29 @@ async function handleCollectionApi(
   const store = env.ENTRY_STORE.getByName(resolveTenant(request, url));
   const uuidHandling = parseLegacyUuidHandling(env.UUID_HANDLING);
 
-  if (request.method === "GET") {
+  if (request.method === "GET" || request.method === "HEAD") {
     if (!isLegacyCollectionGetRoute(route)) return null;
     await requirePermission(request, env, url, `api:${collection}:read`);
+    if ((collection === "profile" || collection === "devicestatus") && isSourceHistoryPage(url, requested)) {
+      try {
+        if (typeof store.getLegacySourcePageJson === "function") {
+          const page = await store.getLegacySourcePageJson(collection, url.search);
+          if (page === null) {
+            return json({ error: { code: "source_history_window_exceeded",
+              message: "This collection exceeds the 5000-document legacy source history window" } }, {
+              status: 422, headers: { "Cache-Control": "no-store" },
+            });
+          }
+          return json(JSON.parse(page));
+        }
+      } catch (error) {
+        if (!isMissingDurableObjectRpcMethod(error, "getLegacySourcePageJson")) throw error;
+      }
+      return json({ error: { code: "source_history_check_unavailable",
+        message: "The source history check is temporarily unavailable" } }, {
+        status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "60" },
+      });
+    }
     if (collection === "profile" && segment === "current"
       && typeof store.getLegacyProfileCurrentJson === "function") {
       try { return json(JSON.parse(await store.getLegacyProfileCurrentJson())); }
@@ -3173,16 +3257,7 @@ async function handleApi(request: Request, env: AppEnv, url: URL): Promise<Respo
     await requirePermission(request, env, url, "api:*:read");
     const store = env.ENTRY_STORE.getByName(resolveTenant(request, url));
     const now = Date.now();
-    const [snapshotJson, context, statusJson] = await Promise.all([
-      store.getDdataSnapshotJson(now, false),
-      loadPluginPropertyContext(store, now),
-      store.nightscoutHttpStatus(now),
-    ]);
-    const status = JSON.parse(statusJson) as {
-      settings?: { units?: unknown; enable?: unknown };
-      extendedSettings?: Record<string, unknown>;
-      runtimeState?: unknown;
-    };
+    const { snapshot, context, status } = await summaryData(store, now);
     const units: NightscoutGlucoseUnits = status.settings?.units === "mmol"
       ? "mmol"
       : "mg/dl";
@@ -3200,7 +3275,6 @@ async function handleApi(request: Request, env: AppEnv, url: URL): Promise<Respo
       status.settings ?? {},
       status.runtimeState,
     );
-    const snapshot = JSON.parse(snapshotJson);
     const hours = url.searchParams.get("hours") || 6;
     return json(buildNightscoutSummary(snapshot, hours, now, properties));
   }
@@ -3353,7 +3427,7 @@ async function handleApi(request: Request, env: AppEnv, url: URL): Promise<Respo
   if (entriesResponse !== null) return entriesResponse;
 
   const collectionResponse = await handleCollectionApi(request, env, url);
-  if (collectionResponse !== null) return collectionResponse;
+  if (collectionResponse !== null) return withoutBodyForHead(request, collectionResponse);
 
   const authorizationResponse = await handleAuthorizationApi(request, env, url);
   if (authorizationResponse !== null) return authorizationResponse;
@@ -3387,15 +3461,9 @@ async function handlePebble(
   await requirePermission(request, env, url, "api:pebble,entries:read");
   const store = env.ENTRY_STORE.getByName(resolveTenant(request, url));
   const now = Date.now();
-  const [context, statusJson] = await Promise.all([
-    loadPluginPropertyContext(store, now),
-    store.nightscoutHttpStatus(now),
-  ]);
-  const status = JSON.parse(statusJson) as {
-    settings?: { units?: unknown; enable?: unknown };
-    extendedSettings?: Record<string, unknown>;
-    runtimeState?: unknown;
-  };
+  const parsedCount = Number.parseInt(url.searchParams.get("count") ?? "", 10) || 1;
+  const count = Math.max(1, Math.min(1_000, parsedCount));
+  const [context, status, history] = await pluginPropertyResponse(store, now, count);
   const enabled = new Set(
     Array.isArray(status.settings?.enable)
       ? status.settings.enable.filter((value): value is string => typeof value === "string")
@@ -3403,8 +3471,6 @@ async function handlePebble(
   );
   const requestedUnits = url.searchParams.get("units") || status.settings?.units;
   const units: NightscoutGlucoseUnits = requestedUnits === "mmol" ? "mmol" : "mg/dl";
-  const parsedCount = Number.parseInt(url.searchParams.get("count") ?? "", 10) || 1;
-  const count = Math.max(1, Math.min(1_000, parsedCount));
   // Locked pebble.js invokes BWP whenever IOB output is requested, even when
   // BWP is not independently enabled in the server plugin list.
   const pebbleEnabled = new Set(enabled);
@@ -3418,7 +3484,16 @@ async function handlePebble(
     status.settings ?? {},
     status.runtimeState,
   );
-  const response = buildNightscoutPebbleResponse(context, {
+  // Older DOs lack the Pebble-specific projection during a rolling upgrade.
+  let display = history;
+  if (display === undefined && (count > 64 || (count > 1 && enabled.has("rawbg")))) {
+    const snapshot = parsePluginPropertyContext(await store.getDdataSnapshotJson(now, false), now);
+    display = {
+      ...(count > 64 ? { sgvs: snapshot.sgvs } : {}),
+      ...(enabled.has("rawbg") ? { cals: snapshot.cals } : {}),
+    };
+  }
+  const response = buildNightscoutPebbleResponse({ ...context, ...display }, {
     now,
     count,
     mmol: units === "mmol",

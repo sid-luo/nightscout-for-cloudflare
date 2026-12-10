@@ -29,7 +29,7 @@ function observedSource() {
 }
 
 describe("query-aware legacy device status consumption", () => {
-  it("matches the existing filter and last-sort semantics, including coercion, arrays and the candidate cap", () => {
+  it("matches the existing filter and ordered sorts, including coercion, arrays and the candidate cap", () => {
     for (const search of [
       "?count=5", "?count=5&count=9", "?count=10000",
       "?find[nested.score][$gte]=3&count=7", "?find[checks.value]=8&count=9",
@@ -73,7 +73,7 @@ describe("query-aware legacy device status consumption", () => {
     expect(new LegacyDeviceStatusQuery("?sort[device]=invalid").requiresFullWindow).toBe(false);
     expect(new LegacyDeviceStatusQuery("?sort[device]=1&sort[device]=invalid").requiresFullWindow).toBe(true);
     expect(new LegacyDeviceStatusQuery("?find[nested.score][$gte]=3&sort[date]=-1&sort[checks.value]=1&sort[device]=invalid")
-      .projectionFields).toEqual(["checks.value", "nested.score"]);
+      .projectionFields).toEqual(["checks.value", "date", "nested.score"]);
   });
 
   it("projects exact dotted leaves for cold selection and reusable cache representations", () => {

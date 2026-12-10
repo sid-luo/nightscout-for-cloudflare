@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PLUGIN_NOTIFICATIONS_TASK, type BackgroundTaskRow } from "../src/background-tasks";
 import {
   DATA_UPDATE_DEBOUNCE_MS,
@@ -33,6 +33,31 @@ async function withRepository<T>(
 }
 
 describe("locked bootevent leading/trailing debounce contract", () => {
+  it("writes the trailing deadline only once for records received at the same instant", async () => {
+    await runInDurableObject(store(tenant("debounce-batch")), (_instance, state) => {
+      const repository = new SqliteDataUpdateDebounceRepository(state.storage);
+      const now = 10_000;
+      expect(repository.record(PLUGIN_NOTIFICATIONS_TASK, now)).toBe(true);
+      expect(repository.record(PLUGIN_NOTIFICATIONS_TASK, now)).toBe(false);
+      const exec = state.storage.sql.exec.bind(state.storage.sql);
+      let writes = 0;
+      const spy = vi.spyOn(state.storage.sql, "exec").mockImplementation((query, ...bindings) => {
+        const cursor = exec(query, ...bindings);
+        writes += cursor.rowsWritten;
+        return cursor;
+      });
+      try {
+        expect(repository.record(PLUGIN_NOTIFICATIONS_TASK, now)).toBe(false);
+        expect(writes).toBe(0);
+        expect(repository.record(PLUGIN_NOTIFICATIONS_TASK, now + 1)).toBe(false);
+        expect(writes).toBeGreaterThan(0);
+      } finally { spy.mockRestore(); }
+      const due = now + 1 + DATA_UPDATE_DEBOUNCE_MS;
+      expect(repository.consumeDue(due - 1)).toEqual([]);
+      expect(repository.consumeDue(due)).toEqual([PLUGIN_NOTIFICATIONS_TASK]);
+    });
+  });
+
   it("fires the first data-received update on the leading edge", async () => {
     await withRepository("debounce-leading", (repository) => {
       expect(repository.record(PLUGIN_NOTIFICATIONS_TASK, 10_000)).toBe(true);

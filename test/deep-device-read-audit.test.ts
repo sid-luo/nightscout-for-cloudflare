@@ -290,22 +290,22 @@ describe("deep devicestatus read audit", () => {
         {
           "deviceReads": 0,
           "phase": "old-insert",
-          "reads": 7,
+          "reads": 5,
         },
         {
           "deviceReads": 6,
           "phase": "patch-outside-0",
-          "reads": 14,
+          "reads": 12,
         },
         {
           "deviceReads": 6,
           "phase": "patch-outside-1",
-          "reads": 14,
+          "reads": 12,
         },
         {
           "deviceReads": 6,
           "phase": "patch-outside-2",
-          "reads": 14,
+          "reads": 12,
         },
       ]
     `);

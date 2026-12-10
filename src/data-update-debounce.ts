@@ -104,6 +104,11 @@ export class SqliteDataUpdateDebounceRepository {
       eventAt + DATA_UPDATE_DEBOUNCE_MS,
       current.burst_started_at + DATA_UPDATE_MAX_WAIT_MS,
     );
+    // Many records in a single upload can share one timestamp. Once the
+    // trailing run is pending, rewriting the same indexed row adds no work.
+    if (current.pending === 1 && current.last_event_at === eventAt && current.due_at === dueAt) {
+      return false;
+    }
     this.storage.sql.exec(
       `UPDATE data_update_debounce
        SET last_event_at = ?, due_at = ?, pending = 1

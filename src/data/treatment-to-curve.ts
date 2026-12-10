@@ -30,32 +30,64 @@ function rawValue(
     : 0;
 }
 
-/**
- * Direct Workers-safe port of locked lib/data/treatmenttocurve.js.
- *
- * The function intentionally mutates Treatment display fields just as the
- * upstream dataloader does. It does not calculate a dose; it only places each
- * already-recorded Treatment marker on the surrounding glucose curve.
- */
-export function fitTreatmentsToBgCurve(
-  data: TreatmentCurveData,
-  settings: TreatmentCurveSettings = {},
-): void {
-  const rawEnabled = settings.rawBgEnabled === true;
-  const calibration = data.cals?.at(-1);
-  for (const treatment of data.treatments) {
-    const withBgs = data.sgvs.filter((entry) => Number(entry.mgdl) > 39 || rawEnabled);
-    const before = [...withBgs].reverse()
-      .find((entry) => Number(entry.mills) <= Number(treatment.mills));
-    const after = withBgs.find((entry) => Number(entry.mills) >= Number(treatment.mills));
-    const beforeMgdl = mgdlValue(before) || rawValue(before, calibration, rawEnabled);
-    const afterMgdl = mgdlValue(after) || rawValue(after, calibration, rawEnabled);
-    let calculated = 0;
-    if (beforeMgdl && afterMgdl) calculated = (beforeMgdl + afterMgdl) / 2;
-    else if (beforeMgdl) calculated = beforeMgdl;
-    else if (afterMgdl) calculated = afterMgdl;
-    const curveMgdl = Math.round(calculated) || 180;
+/** First position at or after time (or strictly after it for the upper bound). */
+function timeBoundary(rows: RealtimeDocument[], time: number, upper: boolean): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const timestamp = Number(rows[middle]!.mills);
+    if (timestamp < time || (upper && timestamp === time)) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
 
+/** Fit display markers within one frame, which may discard its oldest SGVs to fit. */
+export function createTreatmentCurveFitter(
+  sgvs: RealtimeDocument[],
+  cals: RealtimeDocument[] | undefined,
+  settings: TreatmentCurveSettings = {},
+): (treatment: RealtimeDocument) => void {
+  const rawEnabled = settings.rawBgEnabled === true;
+  const calibration = cals?.at(-1);
+  let sourceLength = -1;
+  let eligible: RealtimeDocument[] = [];
+  let ordered = false;
+
+  function glucoseAt(time: number): number {
+    if (Number.isNaN(time)) return 180;
+    if (sourceLength !== sgvs.length) {
+      eligible = sgvs.filter(entry => rawEnabled || Number(entry.mgdl) > 39);
+      let previous = -Infinity;
+      ordered = eligible.every(entry => {
+        const current = Number(entry.mills);
+        const inOrder = current >= previous;
+        previous = current;
+        return inOrder;
+      });
+      sourceLength = sgvs.length;
+    }
+    let before: RealtimeDocument | undefined;
+    let after: RealtimeDocument | undefined;
+    if (ordered) {
+      after = eligible[timeBoundary(eligible, time, false)];
+      before = eligible[timeBoundary(eligible, time, true) - 1];
+    } else {
+      // Legacy rows can disagree with their indexed sort time. Match the
+      // upstream first/last selection in original array order for such data.
+      for (const entry of eligible) {
+        const mills = Number(entry.mills);
+        if (mills <= time) before = entry;
+        if (after === undefined && mills >= time) after = entry;
+      }
+    }
+    const left = mgdlValue(before) || rawValue(before, calibration, rawEnabled);
+    const right = mgdlValue(after) || rawValue(after, calibration, rawEnabled);
+    return Math.round(left && right ? (left + right) / 2 : left || right) || 180;
+  }
+
+  return treatment => {
     treatment.eventType = treatment.eventType || "";
     if (treatment.glucose && Number.isNaN(Number(treatment.glucose))) {
       console.warn("found an invalid glucose value", treatment);
@@ -71,7 +103,11 @@ export function fitTreatmentsToBgCurve(
         ? Math.min(Number(treatment.glucose), MAX_BG_MMOL)
         : Math.min(Number(treatment.glucose), MAX_BG_MGDL);
     } else {
-      treatment.mgdl = curveMgdl;
+      treatment.mgdl = glucoseAt(Number(treatment.mills));
     }
-  }
+  };
+}
+
+export function fitTreatmentsToBgCurve(data: TreatmentCurveData, settings: TreatmentCurveSettings = {}): void {
+  data.treatments.forEach(createTreatmentCurveFitter(data.sgvs, data.cals, settings));
 }

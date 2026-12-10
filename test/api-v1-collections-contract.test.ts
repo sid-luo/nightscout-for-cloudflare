@@ -103,6 +103,30 @@ describe("locked legacy ObjectId validation", () => {
 });
 
 describe("locked v1/v2 collection upload contracts", () => {
+  it("uses the same read route, permissions and conditional response for HEAD across both mounts", async () => {
+    const name = tenant("collection-head");
+    const when = "2026-01-01T10:00:00.000Z";
+    expect((await write(name, "POST", "/api/v1/activity", { created_at: when, steps: 100 })).status).toBe(200);
+    for (const version of ["v1", "v2"]) {
+      for (const path of ["activity", "devicestatus.json", "food/quickpicks", "profile/current", "profiles", "treatments"]) {
+        const url = endpoint(`/api/${version}/${path}`, name);
+        const get = await SELF.fetch(url);
+        const head = await SELF.fetch(url, { method: "HEAD" });
+        expect(head.status, path).toBe(get.status);
+        expect(head.headers.get("Content-Type")).toBe(get.headers.get("Content-Type"));
+        expect(head.headers.get("Last-Modified")).toBe(get.headers.get("Last-Modified"));
+        expect(await head.text()).toBe("");
+      }
+      const activity = endpoint(`/api/${version}/activity`, name);
+      const fresh = await SELF.fetch(activity, { method: "HEAD",
+        headers: { "If-Modified-Since": new Date(when).toUTCString() } });
+      expect(fresh.status).toBe(304);
+      expect(await fresh.text()).toBe("");
+      const denied = await SELF.fetch(activity, { method: "HEAD", headers: { Authorization: "Bearer missing" } });
+      expect(denied.status).toBe(401);
+      expect(await denied.text()).toBe("");
+    }
+  });
   it("adapts every upstream Activity object, array, empty, query, PUT and DELETE workflow", async () => {
     const name = tenant("v1-activity-file");
     const base = Date.now() - 10 * 60_000;

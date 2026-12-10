@@ -31,6 +31,8 @@ export interface NightscoutPebbleResponse {
   cals: RealtimeDocument[];
 }
 
+export type PebbleHistory = Partial<Pick<PluginPropertyContext, "sgvs" | "cals">>;
+
 function record(value: unknown): RealtimeDocument | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as RealtimeDocument

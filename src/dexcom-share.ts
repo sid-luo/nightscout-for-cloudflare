@@ -87,6 +87,8 @@ export type DexcomShareErrorCode =
   | "session_invalid"
   | "protocol_error"
   | "response_too_large"
+  | "storage_write_quota_exceeded"
+  | "storage_read_quota_exceeded"
   | "internal_error";
 
 export interface DexcomSharePersistedState {
@@ -252,6 +254,8 @@ function isDexcomShareErrorCode(value: unknown): value is DexcomShareErrorCode {
     || value === "session_invalid"
     || value === "protocol_error"
     || value === "response_too_large"
+    || value === "storage_write_quota_exceeded"
+    || value === "storage_read_quota_exceeded"
     || value === "internal_error";
 }
 

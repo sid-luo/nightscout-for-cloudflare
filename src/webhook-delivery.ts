@@ -45,29 +45,41 @@ export class WebhookDelivery extends DurableObject<WebhookEnvironment> {
       }
       if (payload.mills <= state.lastSeen) return;
       state.lastSeen = payload.mills;
-      if (state.pending) state.queued = payload;
-      else state.pending = { payload, attempts: 0, nextDue: Date.now() + 1 };
-      await tx.put(KEY, state); await tx.setAlarm(state.pending.nextDue);
+      if (state.pending) {
+        state.queued = payload;
+        // The running delivery owns the recovery alarm. A queued observation
+        // must not pull that alarm back to the original, already-past deadline.
+        if (await tx.getAlarm() === null) await tx.setAlarm(state.pending.nextDue);
+      } else {
+        state.pending = { payload, attempts: 0, nextDue: Date.now() + 1 };
+        await tx.setAlarm(state.pending.nextDue);
+      }
+      await tx.put(KEY, state);
+    });
+  }
+
+  private async configuredState(config: ReturnType<typeof resolveWebhook>): Promise<WebhookState | undefined> {
+    const fingerprint = config.enabled ? await digest(config.endpoint) : null;
+    return this.ctx.storage.transaction(async tx => {
+      const state = await tx.get<WebhookState>(KEY);
+      if (!state || state.fingerprint === fingerprint) return state;
+      await tx.delete(KEY);
+      await tx.deleteAlarm();
+      return undefined;
     });
   }
 
   async statusJson(): Promise<string> {
     const config = resolveWebhook(this.env);
-    let state = await this.ctx.storage.get<WebhookState>(KEY);
-    if (state && (!config.enabled || await digest(config.endpoint) !== state.fingerprint)) {
-      await this.ctx.storage.delete(KEY); await this.ctx.storage.deleteAlarm(); state = undefined;
-    }
+    const state = await this.configuredState(config);
     return JSON.stringify({ enabled: config.enabled, configurationError: !config.enabled ? config.error : undefined,
       lastSuccessAt: state?.lastSuccess ?? null, pending: Boolean(state?.pending), attempts: state?.pending?.attempts ?? 0, lastErrorCode: state?.error ?? null });
   }
 
   override async alarm(): Promise<void> {
-    const expected = await this.ctx.storage.get<WebhookState>(KEY);
-    if (!expected?.pending) return;
     const config = resolveWebhook(this.env);
-    if (!config.enabled || await digest(config.endpoint) !== expected.fingerprint) {
-      await this.ctx.storage.delete(KEY); await this.ctx.storage.deleteAlarm(); return;
-    }
+    const expected = await this.configuredState(config);
+    if (!config.enabled || !expected?.pending) return;
     if (Date.now() < expected.pending.nextDue) { await this.ctx.storage.setAlarm(expected.pending.nextDue); return; }
     await this.ctx.storage.setAlarm(Date.now() + 30_000);
     let error: string | null = null;

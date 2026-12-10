@@ -4,14 +4,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 const OPERATIONS = new Set([
   "resolveHttpAuthorizationJson", "verifyAccessJwt", "listAuthorizationSubjects",
   "getEntries", "getEntriesJson", "getLegacyEntriesResponseJson", "countLegacyDocumentsJson",
-  "getSgvEntries", "getDdataSnapshotJson", "getPluginPropertyContextJson",
+  "getSgvEntries", "getDdataSnapshotJson", "getSummaryDataJson", "getPluginPropertyContextJson",
   "getPluginPropertyResponseJson", "getEntryById", "getCurrent",
   "getLegacyDeviceStatusQueryJson", "getLegacyDeviceStatusJson", "listDocuments",
   "getLegacyProfileCurrentJson",
+  "getLegacySourcePageJson",
   "findDocumentByField", "findTreatmentById", "findTreatmentByIdentifier",
   "findTreatmentForApi3Read", "findTreatmentByFallback", "queryTreatments",
-  "findApi3Document", "api3QueryCollection", "api3CollectionLastModified",
-  "api3CollectionHistory", "api3QueryTreatments", "queryLegacyTreatments",
+  "findApi3Document", "api3QueryCollection", "api3CollectionLastModified", "api3LastModifiedForCollections",
+  "api3CollectionHistory", "api3EntriesHistoryPage", "api3QueryTreatments", "queryLegacyTreatments",
   "queryLegacyDocumentsJson", "queryLegacyTreatmentsWithUuidHandling",
   "treatmentsLastModified", "treatmentHistory", "nightscoutHttpStatus",
 ]);

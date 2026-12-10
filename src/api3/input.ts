@@ -1,5 +1,5 @@
 import { sanitizeStoredDocument } from "../storage-purifier";
-import type { DocumentFilter, DocumentSort } from "../document-repository";
+import type { DocumentFilter, DocumentSort, EntriesHistoryCursor } from "../document-repository";
 import type { JsonDocument, JsonValue } from "../entry-store";
 import { compileMongoRegexToSqlGlob, SafeRegexError } from "../safe-regex";
 
@@ -189,7 +189,9 @@ function parseLimit(url: URL, configuredMaxLimit: unknown = API3_MAX_LIMIT): num
   const numeric = Number(value);
   if (!Number.isNaN(numeric) && numeric > 0 && numeric <= maxLimit) {
     const parsed = Number.parseInt(value, 10);
-    return Number.isFinite(parsed) ? parsed : maxLimit;
+    // Mongo treats a parsed zero as unlimited. Resolve it to this deployment's
+    // cap before querying, so page reads and continuation markers agree.
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : maxLimit;
   }
   throw new Api3InputError(400, API3_MESSAGES.badLimit);
 }
@@ -340,6 +342,34 @@ export function parseApi3Search(
   };
   if (fields !== undefined) result.fields = fields;
   return result;
+}
+
+/** null opts into the first page. undefined keeps the original history route. */
+export function parseEntriesHistoryCursor(
+  url: URL, headers: Headers, since: number,
+): EntriesHistoryCursor | null | undefined {
+  const values = url.searchParams.getAll("cursor");
+  const header = headers.get("X-NSCF-History-Cursor");
+  if (header !== null) values.push(header);
+  if (values.length === 0) return undefined;
+  if (values.length === 1 && values[0] === "start") return null;
+  const value = values[0] ?? "";
+  // A legacy WebSocket ID can occupy 4,096 UTF-16 code units (up to 12,288 UTF-8 bytes).
+  const match = values.length === 1 && value.length <= 16_404
+    ? /^v1\.(\d{1,16})\.([A-Za-z0-9_-]+)$/.exec(value)
+    : null;
+  if (match !== null) {
+    const modified = Number(match[1]);
+    const id = Buffer.from(match[2]!, "base64url").toString("utf8");
+    const position = { modified, id };
+    if (Number.isSafeInteger(modified) && modified >= since
+      && id.length > 0 && id.length <= 4096 && formatEntriesHistoryCursor(position) === value) return position;
+  }
+  throw new Api3InputError(400, "Invalid Entries history cursor");
+}
+
+export function formatEntriesHistoryCursor(position: EntriesHistoryCursor): string {
+  return `v1.${position.modified}.${Buffer.from(position.id, "utf8").toString("base64url")}`;
 }
 
 export function parseApi3History(

@@ -18,6 +18,7 @@ import { RecentTreatmentQueryCache } from "./realtime/recent-treatment-query-cac
 import { RealtimeEntryQueryCache } from "./realtime/entry-query-cache";
 import { projectRealtimeEntryRow } from "./realtime/entry-row-projection";
 import { DurableObject } from "cloudflare:workers";
+import type { PebbleHistory } from "./pebble";
 import { SqliteAdminNotifyRepository } from "./admin-notifies";
 import {
   migrateBackgroundTasksV14,
@@ -71,11 +72,13 @@ import {
   type Api3MutationOptions,
   type DocumentDeleteResult,
   type DocumentHistoryQuery,
+  type EntriesHistoryPageQuery,
   type DocumentQuery,
   type DbDocumentV4,
 } from "./document-repository";
 import {
   DurableObjectWriteQuotaError,
+  durableObjectDailyQuotaCode,
   durableObjectWriteQuotaResetAt,
   durableObjectWriteQuotaRetryAfterSeconds,
   isDurableObjectWriteQuotaError,
@@ -87,8 +90,9 @@ import {
   type ValidatedEntry,
 } from "./model";
 import { sqliteNightscoutDatabaseStats } from "./data-loader";
-import { fitTreatmentsToBgCurve } from "./data/treatment-to-curve";
+import { createTreatmentCurveFitter } from "./data/treatment-to-curve";
 import {
+  filterDocuments,
   normalizeLegacyDeviceStatusDocument,
   parseLegacyPredictionsMaxSize,
 } from "./documents";
@@ -332,7 +336,8 @@ function sqliteMigrationMarkersPresent(
 export function entryStoreSchemaIsActivationReady(sql: SqlStorage): boolean {
   try {
     return sqliteMigrationMarkersPresent(sql, [ENTRY_STORE_ACTIVATION_SEAL]);
-  } catch {
+  } catch (error) {
+    if (isDurableObjectReadQuotaError(error)) throw error;
     return false;
   }
 }
@@ -377,7 +382,8 @@ export function entryStoreSchemaSupportsCoreReadOnly(sql: SqlStorage): boolean {
         "admin_notifies",
         ["message", "body", "count", "last_recorded", "persistent"],
       );
-  } catch {
+  } catch (error) {
+    if (isDurableObjectReadQuotaError(error)) throw error;
     return false;
   }
 }
@@ -493,7 +499,7 @@ interface PluginPropertyContext {
   dbstats: Record<string, unknown>;
 }
 
-type RealtimeSnapshotMode = "root" | "ddata";
+type RealtimeSnapshotMode = "root" | "ddata" | "summary";
 
 interface FullRealtimeDdataSnapshot extends RealtimeSnapshot, RealtimeTreatmentBuckets {
   activity: RealtimeDocument[];
@@ -857,6 +863,7 @@ class RealtimeJsonBudget {
 
 export class EntryStore extends DurableObject<EntryStoreEnv> {
   private readonly realtime: RealtimeSessionService;
+  private recentBackdatedSwitch: { at: number; validUntil: number; row: DbDocument | undefined } | undefined;
   private realtimeEntryQueries = new RealtimeEntryQueryCache<DbDocument>();
   private entryCacheMutation = false;
   private realtimeDeviceStatusQueries = new DeviceStatusQueryCache<DbDocument>();
@@ -871,6 +878,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
   private auxiliaryTreatmentCold = true;
   private auxiliaryTreatmentBulk: { allowLearning: boolean; learningStarted: boolean } | undefined;
   private readonly legacyDeviceStatusQueries = new LegacyReadCache();
+  private readonly sourceHistorySizes = new Map<"profile" | "devicestatus", { changes: number; count: number }>();
   private legacyDeviceStatusCandidates = new LegacyDeviceStatusCandidateCache<DbDocument>();
   private api3DeviceStatusQueries = new Api3DeviceStatusQueryCache<DbDocumentV4>();
   private readonly legacyTreatmentQueries = new LegacyReadCache(
@@ -889,6 +897,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
   private storageSchemaInitializationPending = false;
   private realtimeAlarmRecoveryPending = false;
   private realtimeAlarmRecoveryScheduled = false;
+  private cachedAuthorizationFailureDeadline: number | null | undefined;
 
   constructor(ctx: DurableObjectState, env: EntryStoreEnv) {
     super(ctx, env);
@@ -957,6 +966,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     this.api3DeviceStatusCheckpoint.reset();
     for (const cache of Object.values(this.realtimeAuxiliaryQueries)) cache.clear();
     this.recentTreatmentQueries.clear();
+    this.recentBackdatedSwitch = undefined;
     this.boundedTreatmentQueries.clear();
     this.auxiliaryTreatmentCold = true;
     this.treatmentCategoryIndexAvailable = undefined;
@@ -2160,6 +2170,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       if (preserveTreatmentViews) this.clearTreatmentQueryResults();
       else this.legacyTreatmentQueries.clear();
       this.recentTreatmentQueries.clear();
+      this.recentBackdatedSwitch = undefined;
       this.boundedTreatmentQueries.clear();
       this.activeProfileSwitchCache = undefined;
     }
@@ -2203,7 +2214,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     if (collection !== "treatments" && collection !== "profile" && collection !== "food") return load();
     if (collection === "treatments" && statement.includes("sort_time >= ?")
       && statement.includes("sort_time <= ?")
-      && /ORDER BY sort_time DESC, updated_at DESC, id ASC\s+LIMIT (?:1|1000)\b/.test(statement)
+      && /ORDER BY sort_time DESC, (?:updated_at DESC, )?id ASC\s+LIMIT (?:1|1000)\b/.test(statement)
       && !statement.includes("OFFSET")) {
       const lower = bindings.at(-2), upper = bindings.at(-1);
       if (typeof lower === "number" && typeof upper === "number") {
@@ -3280,8 +3291,13 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
   private async ensureAuthorizationSubjectsCurrent(): Promise<boolean> {
     const configured = this.configuredApiSecret();
     if (configured === null) throw new Error("API_SECRET is not configured");
+    const subject = this.ctx.storage.sql.exec<{ secret: string | null }>(
+      `SELECT (SELECT value FROM tenant_secrets WHERE name = 'authorization-jwt') AS secret
+       FROM documents WHERE collection = 'subjects' LIMIT 1`,
+    ).toArray()[0];
+    if (subject === undefined) return true;
     const marker = await authorizationDerivationMarker(
-      this.getOrCreateJwtSecret(),
+      subject.secret !== null && isJwtSecret(subject.secret) ? subject.secret : this.getOrCreateJwtSecret(),
       configured,
     );
 
@@ -3447,6 +3463,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     try {
       return { ok: true, value: await this.createDocuments("subjects", documentsJson) };
     } catch (error) {
+      if (durableObjectDailyQuotaCode(error) !== null) throw error;
       const message = error instanceof Error ? error.message : "";
       return {
         ok: false,
@@ -3463,6 +3480,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     try {
       return { ok: true, value: await this.saveDocuments("subjects", documentsJson) };
     } catch (error) {
+      if (durableObjectDailyQuotaCode(error) !== null) throw error;
       const message = error instanceof Error ? error.message : "";
       return {
         ok: false,
@@ -3646,12 +3664,8 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
        LIMIT 1`,
       [],
       budget,
-      (document) => {
-        const profile = normalizeRealtimeDdataDocument(document, false);
-        if (mode === "root") removePrivateProfileStores(profile);
-        return profile;
-      },
-      { oldestFirstSgvs: snapshot.sgvs },
+      (document) => normalizeRealtimeDdataDocument(document, false),
+      { oldestFirstSgvs: snapshot.sgvs, hidePrivateProfileStores: mode === "root" },
     );
 
     const rawDeviceStatus = this.realtimeRawDeviceStatus(
@@ -3703,6 +3717,9 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     snapshot.mbgs.reverse();
 
     snapshot.treatments = this.realtimeLoadedTreatments(now, frame, budget, snapshot);
+    // summary uses the same budgeted SGVs, profiles and treatments as live
+    // ddata. Food is loaded last and cannot affect any of those arrays.
+    if (mode === "summary") return snapshot;
     snapshot.food = this.realtimeDocuments(
       `SELECT id, body, sort_time
        FROM documents
@@ -3737,17 +3754,13 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     snapshot: RealtimeSnapshot,
   ): RealtimeDocument[] {
     const realtimeSettings = this.resolvedAutomaticNotificationRuntime(now);
+    const fitTreatment = createTreatmentCurveFitter(
+      snapshot.sgvs as RealtimeDocument[], snapshot.cals as RealtimeDocument[],
+      { units: realtimeSettings.settings.units, rawBgEnabled: realtimeSettings.enabled.has("rawbg") },
+    );
     const normalize = (document: RealtimeDocument): RealtimeDocument => {
       const treatment = normalizeRealtimeDdataDocument(document, true);
-      // The locked dataloader runs treatmenttocurve before processTreatments.
-      fitTreatmentsToBgCurve({
-        sgvs: snapshot.sgvs as RealtimeDocument[],
-        cals: snapshot.cals as RealtimeDocument[],
-        treatments: [treatment],
-      }, {
-        units: realtimeSettings.settings.units,
-        rawBgEnabled: realtimeSettings.enabled.has("rawbg"),
-      });
+      fitTreatment(treatment);
       return treatment;
     };
     const treatments: RealtimeDocument[] = [];
@@ -3761,8 +3774,59 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       }
     };
     const upperClause = frame ? "AND sort_time <= ?" : "";
+    const treatmentLower = now - RUNTIME_TREATMENT_WINDOW_MS;
+    let truncated = false;
+    const onTruncated = () => { truncated = true; };
+    let recentTruncated = false;
 
-    append(this.realtimeDocuments(
+    const latestSwitch = (kind: "permanent" | "any", throughNow: boolean) => {
+      const permanentOnly = kind === "permanent";
+      const lower = now - (permanentOnly ? PROFILE_SWITCH_WINDOW_MS : RUNTIME_TREATMENT_WINDOW_MS);
+      const statement = `SELECT id, body, sort_time
+         FROM documents
+         WHERE collection = 'treatments'
+           AND json_valid(body)
+           AND json_type(body, '$.eventType') = 'text'
+           AND ${TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL} = 'Profile Switch'
+           ${permanentOnly ? `AND json_type(body, '$.duration') IN ('integer', 'real')
+           AND CAST(json_extract(body, '$.duration') AS REAL) = 0` : ""}
+           AND sort_time >= ?
+           ${throughNow ? "AND sort_time <= ?" : ""}
+         ORDER BY sort_time DESC, ${permanentOnly ? "updated_at DESC, " : ""}id ASC
+         LIMIT 1`;
+      const bindings = throughNow ? [lower, now] : [lower];
+      return { statement, bindings, rows: Array.from(this.cachedAuxiliaryRows(statement, bindings)) };
+    };
+    // Inspect the raw candidate: a scheduled switch may itself exceed the
+    // snapshot cap. Reserve the currently effective permanent switch first.
+    const livePermanent = !frame && snapshot.profiles.length > 0 ? latestSwitch("permanent", false) : undefined;
+    let backdatedSwitch: DbDocument | undefined;
+    const appendLatestSwitch = (kind: "permanent" | "any", throughNow: boolean) => {
+      const permanentOnly = kind === "permanent";
+      const { statement, bindings, rows } = permanentOnly && !throughNow && livePermanent
+        ? livePermanent : latestSwitch(kind, throughNow);
+      if (!permanentOnly && rows.length === 0 && recentTruncated && backdatedSwitch !== undefined) {
+        const backdated = backdatedSwitch;
+        if (!treatments.some(t => t.eventType === "Profile Switch" &&
+          Number(t.mills) <= now && Number(t.mills) >= backdated.sort_time)) rows.push(backdated);
+      }
+      const expires = (t: RealtimeDocument) => Number(t.mills) + Number(t.duration) * 60_000;
+      append(this.realtimeDocuments(statement, bindings, budget, document => {
+        const t = normalize(document);
+        // An expired switch needs to displace glucose only if omitting it
+        // would reactivate an earlier temporary switch still in this snapshot.
+        if (!permanentOnly && Number(t.duration) > 0 && expires(t) <= now &&
+          !treatments.some(prior => prior.eventType === "Profile Switch" && (
+            (Number(prior.mills) < Number(t.mills) && expires(prior) > now) ||
+            (prior.mills === t.mills && String(prior._id) > String(t._id) && prior.duration === 0)))) {
+          return null;
+        }
+        return t;
+      }, { rows, oldestFirstSgvs: snapshot.sgvs, priorItems: treatments.length, skipIds: seen }));
+    };
+    if (livePermanent?.rows[0] && livePermanent.rows[0].sort_time > now) appendLatestSwitch("permanent", true);
+
+    const ordinary = this.realtimeDocuments(
       `SELECT id, body, sort_time
        FROM (
          SELECT id, body, sort_time, updated_at
@@ -3775,49 +3839,85 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
        )
        ORDER BY sort_time ASC, id ASC`,
       frame
-        ? [now - RUNTIME_TREATMENT_WINDOW_MS, now]
-        : [now - RUNTIME_TREATMENT_WINDOW_MS],
+        ? [treatmentLower, now]
+        : [treatmentLower],
       budget,
       normalize,
-    ));
+      { onTruncated, priorItems: treatments.length, skipIds: seen },
+    );
+    append(ordinary);
+    if (treatments.length >= 1000) truncated = true;
 
-    if (!frame) {
-      // The Node server keeps freshly received Treatments in its in-memory
-      // cache even when a client backdates created_at outside the cold-load
-      // window. SQLite updated_at is the durable equivalent across DO
-      // eviction; one HTTP batch is capped at 100, so this stays bounded.
-      append(this.realtimeDocuments(
-        `SELECT id, body, sort_time, updated_at
+    // The live loader also sees recently uploaded, backdated treatments.
+    const recentStatement = `SELECT id, body, sort_time, updated_at
          FROM documents
          WHERE collection = 'treatments'
            AND updated_at >= ?
          ORDER BY updated_at ASC, id ASC
-         LIMIT 100`,
-        [now - RUNTIME_RECENT_MUTATION_WINDOW_MS],
-        budget,
-        normalize,
-        { priorItems: treatments.length, skipIds: seen },
-      ));
+         LIMIT 100`;
+    if (!frame) {
+      const cached = this.recentBackdatedSwitch;
+      const reusable = cached !== undefined && cached.at <= now && now < cached.validUntil;
+      let validUntil = Infinity;
+      let count = 0;
+      let firstExpiry = Infinity;
+      const inspect = (row: DbDocument) => {
+        if (count++ === 0) firstExpiry = row.updated_at + RUNTIME_RECENT_MUTATION_WINDOW_MS + 1;
+        if (row.sort_time >= treatmentLower) {
+          validUntil = Math.min(validUntil, row.sort_time + RUNTIME_TREATMENT_WINDOW_MS + 1);
+        } else if (row.sort_time > (backdatedSwitch?.sort_time ?? -Infinity) &&
+          realtimeStoredBodyAllowed(row.body) && tryDocument(row)?.eventType === "Profile Switch") {
+          backdatedSwitch = row;
+        }
+      };
+      const learn = snapshot.profiles.length > 0 && !reusable;
+      append(this.realtimeDocuments(recentStatement, [now - RUNTIME_RECENT_MUTATION_WINDOW_MS], budget, normalize, {
+        priorItems: treatments.length, skipIds: seen, onTruncated: () => { recentTruncated = true; },
+        ...(learn ? { inspectAllRows: inspect } : {}),
+      }));
+      if (reusable) backdatedSwitch = cached.row;
+      if (learn) {
+        // A full ascending prefix may expose a new suffix as its first row
+        // expires. A shorter one can only lose its winner or change when an
+        // ordinary member first enters the backdated range.
+        if (count === 100) validUntil = Math.min(validUntil, firstExpiry);
+        if (backdatedSwitch) validUntil = Math.min(validUntil, backdatedSwitch.updated_at + RUNTIME_RECENT_MUTATION_WINDOW_MS + 1);
+        this.recentBackdatedSwitch = { at: now, validUntil, row: backdatedSwitch };
+      }
     }
 
-    append(this.realtimeDocuments(
-      `SELECT id, body, sort_time
-       FROM documents
-       WHERE collection = 'treatments'
-         AND json_valid(body)
-         AND json_type(body, '$.eventType') = 'text'
-         AND ${TREATMENT_EVENT_TYPE_INDEX_VALUE_SQL} = 'Profile Switch'
-         AND json_type(body, '$.duration') IN ('integer', 'real')
-         AND CAST(json_extract(body, '$.duration') AS REAL) = 0
-         AND sort_time >= ?
-         ${upperClause}
-       ORDER BY sort_time DESC, updated_at DESC, id ASC
-       LIMIT 1`,
-      frame ? [now - PROFILE_SWITCH_WINDOW_MS, now] : [now - PROFILE_SWITCH_WINDOW_MS],
-      budget,
-      normalize,
-      { oldestFirstSgvs: snapshot.sgvs, priorItems: treatments.length, skipIds: seen },
-    ));
+    appendLatestSwitch("permanent", frame);
+    if (snapshot.profiles.length > 0 && (truncated || recentTruncated)) {
+      appendLatestSwitch("any", true);
+      const permanent = treatments.filter(t => t.eventType === "Profile Switch" && t.duration === 0 && Number(t.mills) <= now)
+        .sort((a, b) => Number(b.mills) - Number(a.mills))[0];
+      if (permanent && treatments.some(t => t.eventType === "Profile Switch" && Number(t.duration) > 0 &&
+        t.mills === permanent.mills && String(t._id) < String(permanent._id))) {
+        // The browser discards all but the first ID at an instant. When a
+        // temporary switch masks a permanent one, recover the prior winner
+        // from at most one ordinary window, including any earlier tied groups.
+        append(this.realtimeDocuments(
+          `WITH ordinary AS (
+             SELECT id, sort_time, body FROM documents WHERE collection = 'treatments'
+               AND sort_time >= ? AND sort_time <= ?
+             ORDER BY sort_time DESC, updated_at DESC, id ASC LIMIT 1000
+           ), switches AS (
+             SELECT id, sort_time, COALESCE(json_extract(body, '$.duration'),
+                 ROUND(json_extract(body, '$.durationInMilliseconds') / 60000.0), 0) AS duration,
+               row_number() OVER (PARTITION BY sort_time ORDER BY id ASC) AS position
+             FROM ordinary
+             WHERE CASE WHEN json_valid(body) THEN json_extract(body, '$.eventType') END = 'Profile Switch'
+           )
+           SELECT d.id, d.sort_time, d.body FROM documents AS d
+           WHERE d.collection = 'treatments' AND d.id = (
+             SELECT id FROM switches WHERE position = 1 AND CAST(duration AS REAL) = 0
+             ORDER BY sort_time DESC LIMIT 1
+           )`,
+          [treatmentLower, Number(permanent.mills) - 1], budget, normalize,
+          { oldestFirstSgvs: snapshot.sgvs, priorItems: treatments.length, skipIds: seen },
+        ));
+      }
+    }
 
     for (const eventType of AGE_TREATMENT_EVENT_TYPES) {
       append(this.realtimeDocuments(
@@ -3839,7 +3939,11 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
         { priorItems: treatments.length, skipIds: seen },
       ));
     }
-    treatments.sort((left, right) => Number(left.mills) - Number(right.mills));
+    treatments.sort((left, right) => {
+      const timeOrder = Number(left.mills) - Number(right.mills);
+      if (timeOrder || left._id === right._id) return timeOrder;
+      return String(left._id) < String(right._id) ? -1 : 1;
+    });
     return treatments;
   }
 
@@ -4032,36 +4136,50 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     return context;
   }
 
+  private normalizeStoredRealtimeRow(
+    row: DbDocument,
+    normalize: (document: RealtimeDocument) => RealtimeDocument | null,
+    hidePrivateProfileStores = false,
+  ): RealtimeDocument | null | undefined {
+    if (!realtimeStoredBodyAllowed(row.body)) return undefined;
+    const parsed = tryDocument(row) as RealtimeDocument | null;
+    if (parsed === null) return undefined;
+    parsed._id = row.id;
+    if (hidePrivateProfileStores) removePrivateProfileStores(parsed);
+    // Check stored depth before any clone-based runtime normalization.
+    if (!realtimeDocumentShapeAllowed(realtimeJsonMetrics(parsed, true))) return undefined;
+    return normalize(parsed);
+  }
+
   private realtimeDocuments(
     statement: string,
     bindings: SqlStorageValue[],
     budget: RealtimeJsonBudget,
-    normalize: (document: RealtimeDocument) => RealtimeDocument,
+    normalize: (document: RealtimeDocument) => RealtimeDocument | null,
     options: {
       rows?: Iterable<DbDocument>;
       oldestFirstSgvs?: unknown[];
+      hidePrivateProfileStores?: boolean;
       priorItems?: number;
       skipIds?: ReadonlySet<string>;
+      onTruncated?: () => void;
+      inspectAllRows?: (row: DbDocument) => void;
     } = {},
   ): RealtimeDocument[] {
     const documents: RealtimeDocument[] = [];
+    let truncated = false;
     for (const row of options.rows ?? this.cachedAuxiliaryRows(statement, bindings)) {
-      if (options.skipIds?.has(row.id)) continue;
-      if (!realtimeStoredBodyAllowed(row.body)) break;
-      let parsed: RealtimeDocument;
-      try {
-        const value: unknown = toDocument(row);
-        if (typeof value !== "object" || value === null || Array.isArray(value)) break;
-        parsed = value as RealtimeDocument;
-      } catch {
-        break;
+      options.inspectAllRows?.(row);
+      if (truncated || options.skipIds?.has(row.id)) continue;
+      const normalized = this.normalizeStoredRealtimeRow(row, normalize, options.hidePrivateProfileStores);
+      if (normalized === null) continue;
+      if (normalized === undefined ||
+        !budget.reserveArrayItem(normalized, (options.priorItems ?? 0) + documents.length, options.oldestFirstSgvs)) {
+        options.onTruncated?.();
+        if (options.inspectAllRows === undefined) break;
+        truncated = true;
+        continue;
       }
-      parsed._id = row.id;
-      // Stored JSON is checked iteratively before clone-based runtime
-      // normalization, so an over-deep body cannot reach JSON.stringify().
-      if (!realtimeDocumentShapeAllowed(realtimeJsonMetrics(parsed, true))) break;
-      const normalized = normalize(parsed);
-      if (!budget.reserveArrayItem(normalized, (options.priorItems ?? 0) + documents.length, options.oldestFirstSgvs)) break;
       documents.push(normalized);
     }
     return documents;
@@ -4102,15 +4220,9 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
 
   private cleanupAuthorizationFailures(now: number): void {
     if (this.storageWritesBlocked()) return;
-    const expired = this.ctx.storage.sql.exec<{ present: number }>(
-      `SELECT EXISTS(
-         SELECT 1 FROM authorization_failures
-         WHERE retry_at + ? < ?
-       ) AS present`,
-      AUTHORIZATION_FAILURE_AGE_MS,
-      now,
-    ).one().present !== 0;
-    if (!expired) return;
+    const deadline = this.authorizationFailureCleanupDeadline();
+    if (deadline === null || now < deadline) return;
+    this.cachedAuthorizationFailureDeadline = undefined;
     try {
       this.ctx.storage.sql.exec(
         "DELETE FROM authorization_failures WHERE retry_at + ? < ?",
@@ -4123,13 +4235,17 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
   }
 
   private authorizationFailureCleanupDeadline(): number | null {
+    // A fresh instance learns the deadline (or the empty table) from SQLite.
+    // It remains valid until a failure is inserted, updated or removed.
+    if (this.cachedAuthorizationFailureDeadline !== undefined) return this.cachedAuthorizationFailureDeadline;
     const retryAt = this.ctx.storage.sql.exec<{ retry_at: number | null }>(
       `SELECT MIN(retry_at) AS retry_at
        FROM authorization_failures`,
     ).one().retry_at;
-    return retryAt === null
+    this.cachedAuthorizationFailureDeadline = retryAt === null
       ? null
       : retryAt + AUTHORIZATION_FAILURE_AGE_MS + 1;
+    return this.cachedAuthorizationFailureDeadline;
   }
 
   async authorizationDelay(ip: string, now = Date.now()): Promise<number> {
@@ -4144,7 +4260,11 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     const delay = row !== undefined && timestamp < row.retry_at
       ? row.retry_at - timestamp
       : 0;
-    await this.synchronizeRealtimeAlarm();
+    try {
+      await this.synchronizeRealtimeAlarm();
+    } catch (error) {
+      if (!this.enterStorageWriteQuotaMode(error)) throw error;
+    }
     return Math.min(delay, AUTHORIZATION_FAILURE_MAX_DELAY_MS);
   }
 
@@ -4207,11 +4327,12 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
           message: `A device at IP address ${normalizedIp} attempted authenticating with Nightscout with wrong credentials. Check if you have an uploader setup with wrong API_SECRET or token?`,
         }, this.adminNotifiesEnabled(timestamp), timestamp);
       });
+      this.cachedAuthorizationFailureDeadline = undefined;
+      await this.synchronizeRealtimeAlarm();
     } catch (error) {
+      this.cachedAuthorizationFailureDeadline = undefined;
       if (!this.enterStorageWriteQuotaMode(error)) throw error;
-      return;
     }
-    await this.synchronizeRealtimeAlarm();
   }
 
   async authorizationSucceeded(ip: string): Promise<void> {
@@ -4224,16 +4345,16 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       normalizedIp,
     ).one().present !== 0;
     if (!present) return;
+    this.cachedAuthorizationFailureDeadline = undefined;
     try {
       this.ctx.storage.sql.exec(
         "DELETE FROM authorization_failures WHERE ip = ?",
         normalizedIp,
       );
+      await this.synchronizeRealtimeAlarm();
     } catch (error) {
       if (!this.enterStorageWriteQuotaMode(error)) throw error;
-      return;
     }
-    await this.synchronizeRealtimeAlarm();
   }
 
   private async realtimePermissionGroups(subjectRoles: unknown): Promise<string[][]> {
@@ -4290,7 +4411,7 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     }
 
     if (typeof rawToken === "string" && rawToken.length <= 4096) {
-      const claims = await validateJwt(this.getOrCreateJwtSecret(), rawToken);
+      const claims = await this.verifyTenantJwt(rawToken);
       if (claims !== null && configured !== null) {
         const subjectJson = await this.resolveAuthorizationSubject(
           JSON.stringify([claims.accessToken]),
@@ -4927,13 +5048,23 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     );
   }
 
-  private getOrCreateJwtSecret(): string {
+  private storedJwtSecret(): string | null {
     const existing = this.ctx.storage.sql
       .exec<DbSecret>(
         "SELECT value FROM tenant_secrets WHERE name = 'authorization-jwt' LIMIT 1",
       )
       .toArray()[0];
-    if (existing !== undefined && isJwtSecret(existing.value)) return existing.value;
+    return existing !== undefined && isJwtSecret(existing.value) ? existing.value : null;
+  }
+
+  private verifyTenantJwt(token: string) {
+    const secret = this.storedJwtSecret();
+    return secret === null ? null : validateJwt(secret, token);
+  }
+
+  private getOrCreateJwtSecret(): string {
+    const existing = this.storedJwtSecret();
+    if (existing !== null) return existing;
 
     const value = createJwtSecret();
     this.ctx.storage.sql.exec(
@@ -4957,11 +5088,13 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
 
   async verifyAccessJwt(token: string): Promise<string | null> {
     if (token.length === 0 || token.length > 4096) return null;
-    const claims = await validateJwt(this.getOrCreateJwtSecret(), token);
+    const claims = await this.verifyTenantJwt(token);
     return claims === null ? null : JSON.stringify(claims);
   }
 
   async putEntries(entries: ValidatedEntry[]): Promise<WriteResult> {
+    if (entries.length === 0) return { inserted: 0, duplicates: 0, entriesJson: "[]" };
+    this.requireStorageWrites();
     const mutations: ReturnType<SqliteDocumentRepository["upsertLegacyEntries"]> = [];
     try {
       const repository = this.documentRepository();
@@ -4972,9 +5105,8 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
           repository.upsertLegacyEntries([entry])));
       }
     } finally {
-      // Ordered Mongo-compatible batches can commit a successful prefix before
-      // a later item fails. Publish that resulting state in both outcomes.
-      await this.publishRootDataUpdate();
+      // A later failed item still leaves its successful prefix committed.
+      if (mutations.length > 0) await this.publishRootDataUpdate();
     }
     return {
       inserted: mutations.filter((mutation) => mutation.created).length,
@@ -4991,7 +5123,6 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
   }
 
   async putEntriesJson(entries: ValidatedEntry[]): Promise<string> {
-    this.requireStorageWrites();
     try {
       return JSON.stringify({ ok: true, result: await this.putEntries(entries) });
     } catch (error) {
@@ -5060,6 +5191,18 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
 
   async getSgvEntries(count: number): Promise<PublicEntry[]> {
     return this.documentRepository().queryLegacySgvBucket(count).map(toPublicEntry);
+  }
+
+  getSummaryDataJson(at: number): string {
+    if (!Number.isFinite(at)) throw new Error("invalid summary time");
+    this.advanceTreatmentReadIndex();
+    const timestamp = Math.trunc(at);
+    const { sgvs, profiles, treatments } = this.realtimeSnapshot(timestamp, false, "summary");
+    return JSON.stringify({
+      snapshot: { sgvs, profiles, treatments },
+      context: this.pluginPropertyContext(timestamp),
+      status: JSON.parse(this.nightscoutHttpStatus(at)),
+    });
   }
 
   async getDdataSnapshotJson(at: number, frame: boolean): Promise<string> {
@@ -5156,11 +5299,48 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     return JSON.stringify(this.pluginPropertyContext(Math.trunc(at)));
   }
 
-  async getPluginPropertyResponseJson(at: number): Promise<string> {
-    return JSON.stringify({
-      context: JSON.parse(await this.getPluginPropertyContextJson(at)),
-      status: JSON.parse(this.nightscoutHttpStatus(at)),
-    });
+  private pebbleHistory(now: number, count: number, rawbg: boolean): PebbleHistory {
+    const history: PebbleHistory = {};
+    if (count > 64) {
+      const sgvs: RealtimeDocument[] = [];
+      const budget = new RealtimeJsonBudget(sgvs);
+      for (const row of this.cachedRealtimeEntries(now, false, realtimeSgvQuery(false, 1000))) {
+        const entry = toDocument(row);
+        const mgdl = realtimeMeasurement(entry.sgv);
+        if (mgdl === null || entry.mbg) continue;
+        const sgv = { mgdl, mills: entry.date, direction: entry.direction,
+          ...(rawbg ? { filtered: entry.filtered, unfiltered: entry.unfiltered, noise: entry.noise } : {}) };
+        if (!budget.reserveArrayItem(sgv, sgvs.length)) break;
+        sgvs.push(sgv);
+        if (sgvs.length === count) break;
+      }
+      history.sgvs = sgvs.reverse();
+    }
+    if (rawbg && count > 1) {
+      const cals: RealtimeDocument[] = [];
+      const budget = new RealtimeJsonBudget(cals);
+      const rows = count <= 10 ? this.cachedRecentCalRows(now)
+        : this.cachedRealtimeEntries(now, false, realtimeCalQuery(false, 1000));
+      for (const row of rows) {
+        const entry = toDocument(row);
+        if (entry.mbg || entry.sgv) continue;
+        const cal = { mills: entry.date, scale: entry.scale, intercept: entry.intercept, slope: entry.slope };
+        if (!budget.reserveArrayItem(cal, cals.length)) break;
+        cals.push(cal);
+        if (cals.length === count) break;
+      }
+      history.cals = cals.reverse();
+    }
+    return history;
+  }
+
+  async getPluginPropertyResponseJson(at: number, pebbleCount = 1): Promise<string> {
+    const context = JSON.parse(await this.getPluginPropertyContextJson(at));
+    const status = JSON.parse(this.nightscoutHttpStatus(at));
+    const count = Math.min(1000, Math.trunc(pebbleCount));
+    return JSON.stringify({ context, status, ...(count > 1 ? {
+      pebbleHistory: this.pebbleHistory(at, count, status.settings?.enable?.includes("rawbg") === true),
+    } : {}) });
   }
 
   async getEntryById(id: string): Promise<PublicEntry[]> {
@@ -5220,16 +5400,25 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     const raw = this.legacyDeviceStatusCandidates.peekRows(5000);
     if (raw !== undefined) return JSON.stringify(query.selectCandidateRows(raw).map(toDocument));
     const projected = this.legacyDeviceStatusCandidates.peekProjectedRows(query.projectionFields, 5000);
-    if (projected === undefined) {
+    let selected = projected === undefined ? undefined : query.selectCandidateRows(projected);
+    if (projected === undefined && !query.requiresFullWindow) {
+      // Ordinary filters stop after count matches in source order. Earlier
+      // polls can prove this answer without having visited all 5,000 rows.
+      const prefix = this.legacyDeviceStatusCandidates.peekProjectedRows(query.projectionFields, 5000, true);
+      if (prefix !== undefined) {
+        const matches = query.selectCandidateRows(prefix);
+        if (matches.length === query.count) selected = matches;
+      }
+    }
+    if (selected === undefined) {
       // Collect only the referenced field subtrees, but evaluate the cold
       // cursor's original bodies. Recent unsorted filters retain their lazy
       // LIMIT behavior and selected cold rows need no second point lookup.
-      const selected = query.selectCandidateRows(this.legacyDeviceStatusCandidates.readProjected(
+      const cold = query.selectCandidateRows(this.legacyDeviceStatusCandidates.readProjected(
         query.projectionFields, 5000, load, true,
       ));
-      return JSON.stringify(selected.map(toDocument));
+      return JSON.stringify(cold.map(toDocument));
     }
-    const selected = query.selectCandidateRows(projected);
     const bodies = new Map<string, DbDocument>();
     // The cached fields determine selection only. Return each complete current
     // canonical body, in the unchanged JavaScript comparator's selected order.
@@ -5246,6 +5435,30 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
       if (canonical === undefined) throw new Error("cached device status candidate is missing its canonical body");
       return toDocument(canonical);
     }));
+  }
+
+  async getLegacySourcePageJson(collection: "profile" | "devicestatus", search: string): Promise<string | null> {
+    if (collection !== "profile" && collection !== "devicestatus") throw new Error("unsupported source collection");
+    const sql = this.ctx.storage.sql;
+    const changes = sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n;
+    const previous = this.sourceHistorySizes.get(collection);
+    // Each inserted document costs at least one SQLite row change. Writes to
+    // other collections and rolled-back DML can only overestimate growth.
+    // Keep the original anchor so changes across many requests accumulate.
+    const reusable = previous !== undefined && Number.isSafeInteger(previous.changes) && Number.isSafeInteger(changes)
+      && changes >= previous.changes && (changes === previous.changes || changes - previous.changes <= 5000 - previous.count);
+    const count = reusable ? previous.count : sql.exec<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM (SELECT id FROM documents WHERE collection = ? ORDER BY id LIMIT 5001)", collection,
+    ).one().n;
+    if (!reusable) {
+      this.sourceHistorySizes.set(collection, { changes, count });
+    }
+    if (count > 5000) return null;
+    if (collection === "devicestatus") return this.getLegacyDeviceStatusQueryJson(search);
+    const url = new URL("https://source.invalid/api/v1/profiles.json");
+    url.search = search;
+    const documents = JSON.parse(await this.listDocuments("profile")) as JsonDocument[];
+    return JSON.stringify(filterDocuments(documents, url, 10));
   }
 
   async getLegacyDeviceStatusJson(limit: number): Promise<string> {
@@ -5924,12 +6137,29 @@ export class EntryStore extends DurableObject<EntryStoreEnv> {
     return this.documentRepository().collectionLastModified(collection);
   }
 
+  async api3LastModifiedForCollections(
+    readable: Api3CollectionName[],
+  ): Promise<Record<string, number>> {
+    const repository = this.documentRepository();
+    const collections: Record<string, number> = {};
+    for (const collection of readable) {
+      const modified = repository.collectionLastModified(collection);
+      if (modified !== null) collections[collection] = modified;
+    }
+    return collections;
+  }
+
   async api3CollectionHistory(
     collection: Api3CollectionName,
     queryJson: string,
   ): Promise<string> {
     const query = JSON.parse(queryJson) as DocumentHistoryQuery;
     return JSON.stringify(this.documentRepository().documentHistory(collection, query));
+  }
+
+  async api3EntriesHistoryPage(queryJson: string): Promise<string> {
+    const query = JSON.parse(queryJson) as EntriesHistoryPageQuery;
+    return JSON.stringify(this.documentRepository().entriesHistoryPage(query));
   }
 
   async api3QueryTreatments(queryJson = "{}"): Promise<string> {

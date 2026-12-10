@@ -73,6 +73,23 @@ These upload routes use Cloudflare's request and runtime limits for JSON and
 form body size. Entries write permissions and form parameter limits still
 apply. `ENTRIES_MAX_COUNT` independently controls history reads.
 
+Each new reading also writes a revision, a compatibility record and index
+entries. A backfill of 10,000 new readings can exceed the Free plan's daily
+allowance of 100,000 rows written. Smaller batches sent on the same day share
+that allowance. [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+
+If an upload returns HTTP 503 with `storage_write_quota_exceeded`, keep the original batch. Its first records may already be stored, even if the response has no upload receipt. Wait for the `Retry-After` interval. Read back the affected time range using explicit `from`, `to` and `count` values. Split the time range if the result reaches your count limit. Compare it with the batch and resend the missing or changed readings with their original timestamps and types. Exact replays of saved readings still consume writes for revisions. For historical uploads, include an explicit timestamp on every reading. An array item without a usable timestamp can receive the time of each submission.
+
+### Paging through Entries history
+
+Clients that need every reading when timestamps tie can start with `GET /api/v3/entries/history/<since>?cursor=start&limit=100&fields=sgv`. On a full page, send the returned `X-NSCF-Next-Cursor` value as the `cursor` parameter in the next request to the same path. Stop when the header is absent. An exact multiple of the page size takes one final empty request. To keep long markers out of URLs, send `X-NSCF-History-Cursor` as a request header in place of the `cursor` parameter.
+
+Enable this cursor on clients after all source Workers have switched to the updated version.
+During a rolling update, an old Worker can ignore the cursor and return HTTP 200
+with no next-page header, which a client can mistake for the end of history.
+
+The page follows the stored modification time and can resume within a single millisecond. The fields requested for the body do not change its time headers. This endpoint reads the current collection. Legacy v1 uploads use their sample time, so finding newly imported v1 readings older than an already consumed page requires querying that earlier interval again.
+
 ## Default display and basic behavior
 
 | Variable | Default | Accepted value or format | Purpose |
@@ -503,6 +520,19 @@ replay safe after partial failure. Entries/treatments/device status initially re
 the last two days; profiles are scanned from their start dates and rescanned for edits.
 Imported IDs are namespaced by the source identity. Deletes are not mirrored.
 
+For NSCF-to-NSCF sync, update the source Worker and its EntryStore together.
+The connector requests the queryable `/api/v1/profiles.json` route. An updated
+NSCF source checks whether the full Profile or DeviceStatus collection fits its
+5,000-row v1 query window. If it exceeds the window, the connector keeps that
+collection's cursor, reports `source_history_window_exceeded` and retries it
+after six hours. Other collections keep their regular schedule. Connector status
+includes the affected collection names and their next retry times in `windowRetryAt`.
+An older NSCF source can ignore this check and return an incomplete page.
+
+For a remote JSON endpoint returning HTTP 429 or 503, source polling honors a
+valid `Retry-After` when it calls for a longer wait than local backoff, up to
+seven days per response.
+
 ### LibreLinkUp
 
 Set `CONNECT_SOURCE=linkup` (alias `librelinkup`),
@@ -709,15 +739,15 @@ being created with the same name in the Cloudflare Dashboard.
 
 ## Upload batch limits
 
-The upstream 10000-item ceiling does not override NSCF's Workers budgets.
-V1/V2 entries accept at most 1000 records per request; general document batches
-(treatments/device status/profiles) accept at most 100. API3 and realtime have
-additional operation-specific limits. For a portable bulk uploader, send at most
-100 documents sequentially, check each HTTP result, and retain stable `_id` or
-`identifier` values when retrying. Do not retry a failed ordered batch by assigning
-new IDs: a valid prefix may already have committed. Admin cleanup and source
-imports already use their own bounded loops. Do not enlarge a server limit solely
-to accept a single 10000-record request.
+The v1/v2 Entries upload limit is 1,000 records in `1.4.0` and `20261129-beta`.
+For `20261202-beta`, see [Glucose upload batches](#glucose-upload-batches).
+General document batches (treatments, device status and profiles) accept up to
+100 records. API3 and realtime have operation-specific limits.
+
+For an uploader that handles all these legacy collections, send batches of up
+to 100 documents sequentially and check each response. Keep the original `_id`
+or `identifier` when retrying because an ordered batch may have committed the
+records preceding a failure.
 
 ## Verifying configuration
 

@@ -5,6 +5,8 @@ import {
   API3_MESSAGES,
   Api3InputError,
   calculateApi3Identifier,
+  formatEntriesHistoryCursor,
+  parseEntriesHistoryCursor,
   normalizeApi3Date,
   normalizeApi3MaxLimit,
   parseApi3Document,
@@ -17,6 +19,17 @@ import {
 import { api3FormatFromRequest, api3Json, renderApi3 } from "../src/api3/response";
 
 describe("locked API3 input adapter", () => {
+  it("can resume from the longest supported Unicode entry ID in an HTTP header", () => {
+    const url = new URL("https://example.test/api/v3/entries/history/1700000000000");
+    const since = 1_700_000_000_000;
+    const position = { modified: since + 1, id: "雪".repeat(4096) };
+    const headers = new Headers({ "X-NSCF-History-Cursor": formatEntriesHistoryCursor(position) });
+    expect(parseEntriesHistoryCursor(url, headers, since)).toEqual(position);
+    expect(() => parseEntriesHistoryCursor(url, headers, since + 2)).toThrow("Invalid Entries history cursor");
+    headers.set("X-NSCF-History-Cursor", `v1.${since}._w`); // Invalid UTF-8.
+    expect(() => parseEntriesHistoryCursor(url, headers, since)).toThrow("Invalid Entries history cursor");
+  });
+
   it("represents the upstream fixed sort chain as an ordered list", () => {
     expect(parseApi3Sort(new URL("https://example.test/api/v3/treatments"))).toEqual([
       { field: "identifier", direction: "asc" },
@@ -120,9 +133,10 @@ describe("locked API3 input adapter", () => {
     expect(parseApi3Search(new URL(
       "https://example.test/api/v3/treatments?limit=.5&skip=.5",
     ))).toMatchObject({ limit: 1_000, skip: 0 });
-    expect(parseApi3Search(new URL(
-      "https://example.test/api/v3/treatments?limit=0x10",
-    )).limit).toBe(0);
+    const mongoUnlimited = new URL("https://example.test/api/v3/treatments?limit=0x10");
+    expect(parseApi3Search(mongoUnlimited).limit).toBe(1_000);
+    expect(parseApi3Search(mongoUnlimited, 32).limit).toBe(32);
+    expect(parseApi3History(mongoUnlimited, "1700000000000", null, 32).limit).toBe(32);
     expect(parseApi3Search(new URL(
       `https://example.test/api/v3/treatments?skip=${Number.MAX_SAFE_INTEGER}`,
     )).skip).toBe(Number.MAX_SAFE_INTEGER);

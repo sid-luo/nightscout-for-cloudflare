@@ -4,9 +4,14 @@ import { array, ConnectorError, digest, object, requestJson } from './http';
 
 export interface SourceCursor { since: number; afterId?: string }
 export interface SourceSession { expires: number; data: Record<string, unknown> }
-export interface SourceProgress { session?: SourceSession; cursors: Partial<Record<SourceCollection, SourceCursor>> }
+type WindowRetryTimes = Partial<Record<'profiles' | 'devicestatus', number>>;
+export interface SourceProgress {
+  session?: SourceSession;
+  cursors: Partial<Record<SourceCollection, SourceCursor>>;
+  windowRetryAt?: WindowRetryTimes;
+}
 export interface SourceBatch { collection: SourceCollection; documents: Record<string, unknown>[]; cursor?: SourceCursor }
-export interface SourceResult { session?: SourceSession; batches: SourceBatch[] }
+export interface SourceResult { session?: SourceSession; batches: SourceBatch[]; windowRetryAt?: WindowRetryTimes }
 export const LOOKBACK = 2 * 24 * 3600_000;
 const USER_AGENT = 'nightscout-connect/0.0.13 NSCF/1.3';
 type NightscoutConfig = Extract<SourceConfig, { source: 'nightscout' }>;
@@ -31,25 +36,45 @@ export async function readNightscout(config: NightscoutConfig, progress: SourceP
     headers.Authorization = `Bearer ${session.data.bearer}`;
   } else if (config.secret) headers['api-secret'] = await digest(config.secret, 'SHA-1');
   const batches: SourceBatch[] = [];
+  const windowRetryAt: WindowRetryTimes = { ...progress.windowRetryAt };
   for (const collection of config.collections) {
+    const boundedHistory = collection === 'profiles' || collection === 'devicestatus';
+    if (boundedHistory && (windowRetryAt[collection] ?? 0) > now) continue;
     const profile = collection === 'profiles';
     const cursor = progress.cursors[collection] || { since: profile ? 0 : now - LOOKBACK };
     const count = Math.min(config.maxCount, 100);
     const field = collection === 'entries' ? 'date' : profile ? 'startDate' : 'created_at';
-    const timeOf = (doc: Record<string, unknown>) => collection === 'entries' ? Number(doc.date) : Date.parse(String(doc[field]));
+    const timeOf = (doc: Record<string, unknown>): number => {
+      const value = doc[field];
+      if (typeof value === 'number') return value;
+      if (typeof value !== 'string' || !value.trim()) return NaN;
+      const millis = Number(value);
+      return Number.isFinite(millis) ? millis : collection === 'entries' ? NaN : Date.parse(value);
+    };
     // V1 ignores skip. Use a separate same-timestamp/_id page and then the
     // following timestamps; nested _id operators are converted by upstream.
     async function page(ties: boolean, limit: number): Promise<Record<string, unknown>[]> {
-      const url = new URL(`${base}/api/v1/${profile ? 'profile' : collection}.json`);
+      const url = new URL(`${base}/api/v1/${collection}.json`);
       url.searchParams.set('count', String(limit));
-      const operator = ties ? '$eq' : cursor.afterId ? '$gt' : '$gte';
-      url.searchParams.set(`find[${field}][${operator}]`, collection === 'entries' ? String(cursor.since) : new Date(cursor.since).toISOString());
+      if (boundedHistory) url.searchParams.set('nscfSourcePage', '1');
+      const timeFilter = ties ? `find[${field}]` : `find[${field}][${cursor.afterId ? '$gt' : '$gte'}]`;
+      url.searchParams.set(timeFilter, collection === 'entries' ? String(cursor.since) : new Date(cursor.since).toISOString());
       if (ties) url.searchParams.set('find[_id][$gt]', cursor.afterId!);
       url.searchParams.set(`sort[${field}]`, '1'); url.searchParams.set('sort[_id]', '1');
       return array(await requestJson(url, { headers }, fetcher), limit);
     }
-    const documents = cursor.afterId ? await page(true, count) : [];
-    if (documents.length < count) documents.push(...await page(false, count - documents.length));
+    let documents: Record<string, unknown>[];
+    try {
+      documents = cursor.afterId ? await page(true, count) : [];
+      if (documents.length < count) documents.push(...await page(false, count - documents.length));
+    } catch (error) {
+      if (!boundedHistory || !(error instanceof ConnectorError) || error.code !== 'source_history_window_exceeded') throw error;
+      // Retain this collection's cursor. Keep importing the other collections
+      // without probing the same oversized source on every five-minute alarm.
+      windowRetryAt[collection] = now + 6 * 3600_000;
+      continue;
+    }
+    if (boundedHistory) delete windowRetryAt[collection];
     // The entries response formatter reorders rows descending after its DB
     // limit, so normalize the selected page before advancing its cursor.
     documents.sort((a,b) => timeOf(a) - timeOf(b) || String(a._id).localeCompare(String(b._id)));
@@ -64,7 +89,7 @@ export async function readNightscout(config: NightscoutConfig, progress: SourceP
     if (profile && documents.length === 0) next = { since: 0 };
     batches.push({ collection, documents, cursor: next });
   }
-  return { ...(session ? { session } : {}), batches };
+  return { ...(session ? { session } : {}), batches, ...(Object.keys(windowRetryAt).length ? { windowRetryAt } : {}) };
 }
 
 function factoryTimestamp(value: unknown): number {
@@ -114,6 +139,11 @@ export async function readLinkUp(config: LinkUpConfig, progress: SourceProgress,
     let auth: Record<string, unknown> = {};
     for (let attempt = 0; attempt < 2; attempt++) {
       auth = object(await requestJson(endpoint + '/llu/auth/login', { method: 'POST', headers, body: JSON.stringify({ email: config.username, password: config.password }) }, fetcher));
+      // Rejected logins may carry no data object. Preserve regional redirect
+      // responses and classify the status before reading a successful ticket.
+      if (auth.data == null && Number(auth.status) !== 0 && auth.status !== undefined) {
+        throw new ConnectorError('authentication_failed');
+      }
       const data = object(auth.data);
       if (!data.redirect) break;
       const region = String(data.region).toUpperCase();

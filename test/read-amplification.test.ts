@@ -108,17 +108,17 @@ describe("synthetic device-status read amplification", () => {
       [
         {
           "label": "upload-no-browser",
-          "reads": 13,
+          "reads": 12,
           "writes": 15,
         },
         {
           "label": "browser-connect",
-          "reads": 1842,
+          "reads": 1830,
           "writes": 32,
         },
         {
           "label": "upload-with-browser",
-          "reads": 17,
+          "reads": 16,
           "writes": 16,
         },
       ]

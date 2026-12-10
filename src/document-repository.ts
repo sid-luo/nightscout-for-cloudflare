@@ -1,6 +1,6 @@
 import { sanitizeStoredDocument, validateLegacyProfileStartDate } from "./storage-purifier";
 import type { JsonDocument, JsonValue } from "./entry-store";
-import { LEGACY_ENTRY_DEFAULT_WINDOW_MS } from "./model";
+import { LEGACY_ENTRY_DEFAULT_WINDOW_MS, removeLegacyEntryCredentials } from "./model";
 import type { HistoryQuery, ValidatedEntry } from "./model";
 import { compileMongoRegexToSqlGlob } from "./safe-regex";
 import { initialize as initializeTreatmentReadSideIndex, readState as treatmentReadSideState } from "./treatment-read-side-index";
@@ -120,6 +120,8 @@ export interface DocumentFilter {
   field: string;
   operator: FilterOperator;
   value: JsonValue;
+  /** An explicit v1 _id[$eq] matches only the stored ID, including for UUIDs. */
+  literalId?: true;
 }
 
 export interface DocumentSort {
@@ -144,6 +146,20 @@ export interface DocumentHistoryQuery {
   inclusive?: boolean;
   limit?: number;
   fields?: string[];
+}
+
+export interface EntriesHistoryCursor {
+  modified: number;
+  id: string;
+}
+
+export interface EntriesHistoryPageQuery extends DocumentHistoryQuery {
+  after?: EntriesHistoryCursor;
+}
+
+export interface EntriesHistoryPage {
+  documents: JsonDocument[];
+  last: EntriesHistoryCursor | null;
 }
 
 export interface DocumentMutationResult {
@@ -247,6 +263,13 @@ interface DbLegacyEntryShadow {
   device: string;
   type: string;
   created_at: number;
+}
+
+// Only caller-defined column names enter SQL. Keeping unchanged columns out
+// of SET avoids SQLite rewriting every index that mentions those columns.
+function changedAssignments(row: Record<string, SqlStorageValue>, columns: Record<string, SqlStorageValue>) {
+  const changed = Object.entries(columns).filter(([name, value]) => row[name] !== value);
+  return { sql: changed.map(([name]) => `${name} = ?`).join(", "), values: changed.map(([, value]) => value) };
 }
 
 interface SqlIndexRow {
@@ -655,6 +678,7 @@ function materializeApi3WithStorageProjection(
   collection: Api3CollectionName = TREATMENTS,
 ): JsonDocument {
   let document = parseBody(row.body);
+  if (collection === ENTRIES) removeLegacyEntryCredentials(document);
   if (!document.identifier) document.identifier = row.id;
   delete document._id;
 
@@ -693,14 +717,19 @@ function materializeApi3(
   return materializeApi3WithStorageProjection(row, undefined, collection);
 }
 
-function materializeLegacy(row: Pick<DbDocumentV4, "id" | "body">): JsonDocument {
+function materializeLegacy(row: Pick<DbDocumentV4, "id" | "body">, collection?: StoredDocumentCollectionName): JsonDocument {
   const document = parseBody(row.body);
+  if (collection === ENTRIES) removeLegacyEntryCredentials(document);
   document._id = row.id;
   return document;
 }
 
-function project(document: JsonDocument, fields: string[] | undefined): JsonDocument {
-  if (fields === undefined || fields.includes("_all")) return document;
+function project(
+  document: JsonDocument,
+  fields: string[] | undefined,
+  wildcard: "anywhere" | "standalone" = "anywhere",
+): JsonDocument {
+  if (fields === undefined || (fields.includes("_all") && (wildcard === "anywhere" || fields.length === 1))) return document;
   const projected: JsonDocument = {};
   for (const field of fields) {
     if (!FIELD_NAME.test(field)) throw new Error(`invalid projection field ${field}`);
@@ -774,6 +803,14 @@ function fieldExpression(
   collection?: Api3CollectionName,
 ): FieldExpression {
   validateFieldName(field);
+  // Older uploads could store request credentials as ordinary entry fields.
+  // Query those paths as missing, including filters and counts on nested keys.
+  if (collection === ENTRIES && /^(?:secret|token)(?:\.|$)/u.test(field)) {
+    return {
+      sql: "NULL", bindings: [], existsSql: "0", existsBindings: [],
+      textSql: "0", textBindings: [], typeSql: "NULL", typeBindings: [],
+    };
+  }
   if (collection === TREATMENTS && (field === "created_at" || field === "eventType")) {
     // Keep the existing scalar/array Mongo predicates, but use literal paths
     // so SQLite can match the treatment date/category expression indexes.
@@ -1093,10 +1130,22 @@ function entryQueryNeedsScanGuard(query: DocumentQuery): boolean {
   return orderedSorts(query.sort).some((sort) => !indexedFields.has(sort.field));
 }
 
-function entryScanProbe(query: DocumentQuery): SqlPredicate {
+function appendLegacyUuidAlias(
+  clauses: string[], bindings: SqlStorageValue[], filter: DocumentFilter,
+  policy: MaterializationPolicy, legacyUuidHandling: boolean,
+): boolean {
+  if (policy !== "legacy" || !legacyUuidHandling || filter.literalId || filter.field !== "_id" || filter.operator !== "eq"
+    || typeof filter.value !== "string" || !UUID.test(filter.value)) return false;
+  clauses.push("(identifier = ? OR id = ?)");
+  bindings.push(filter.value, filter.value);
+  return true;
+}
+
+function entryScanProbe(query: DocumentQuery, policy: MaterializationPolicy): SqlPredicate {
   const clauses = ["collection = 'entries'"];
   const bindings: SqlStorageValue[] = [];
   for (const filter of query.filters ?? []) {
+    if (appendLegacyUuidAlias(clauses, bindings, filter, policy, query.legacyUuidHandling !== false)) continue;
     if (filter.field === "date" && typeof filter.value === "number") {
       const operators: Partial<Record<FilterOperator, string>> = {
         eq: "=",
@@ -1152,18 +1201,7 @@ function appendFilter(
   legacyUuidHandling = true,
   shortTreatmentArrays = false,
 ): void {
-  if (
-    policy === "legacy"
-    && filter.field === "_id"
-    && filter.operator === "eq"
-    && typeof filter.value === "string"
-    && UUID.test(filter.value)
-    && legacyUuidHandling
-  ) {
-    clauses.push("(identifier = ? OR id = ?)");
-    bindings.push(filter.value, filter.value);
-    return;
-  }
+  if (appendLegacyUuidAlias(clauses, bindings, filter, policy, legacyUuidHandling)) return;
   const expression = fieldExpression(filter.field, policy, collection);
   switch (filter.operator) {
     case "eq": {
@@ -1191,6 +1229,12 @@ function appendFilter(
     case "lt":
     case "lte": {
       const operators = { gt: ">", gte: ">=", lt: "<", lte: "<=" } as const;
+      // Legacy v1 converts a hex range operand to BSON ObjectId. WebSocket
+      // uploads can also have string primary keys, which Mongo type-brackets out.
+      if (policy === "legacy" && filter.field === "_id" && typeof filter.value === "string") {
+        const objectId = "(length(id) = 24 AND id NOT GLOB '*[^0-9a-fA-F]*')";
+        clauses.push(OBJECT_ID.test(filter.value) ? objectId : `NOT ${objectId}`);
+      }
       const predicate = comparisonPredicate(
         expression,
         operators[filter.operator],
@@ -2299,6 +2343,7 @@ export class SqliteDocumentRepository {
     id: string,
     dedupeKey: string,
     document: JsonDocument,
+    existing: DbLegacyEntryShadow | undefined,
   ): void {
     const identifier = typeof document.identifier === "string" ? document.identifier : null;
     const sgv = typeof document.sgv === "number"
@@ -2326,24 +2371,21 @@ export class SqliteDocumentRepository {
     }
     const direction = typeof document.direction === "string" ? document.direction : "NONE";
     const device = typeof document.device === "string" ? document.device : "unknown";
-    const existing = this.findEntryShadowByDedupeKey(dedupeKey);
-    if (existing !== undefined && existing.id !== id) {
-      throw new Error("legacy entry shadow identity mismatch");
+    if (existing !== undefined) {
+      if (existing.id !== id) throw new Error("legacy entry shadow identity mismatch");
+      const changed = changedAssignments(existing, {
+        identifier, sgv, mbg, date, date_string: dateString, direction, device, type: document.type,
+      });
+      if (changed.sql !== "") {
+        this.sql.exec(`UPDATE entries SET ${changed.sql} WHERE id = ?`, ...changed.values, id);
+      }
+      return;
     }
     this.sql.exec(
       `INSERT INTO entries
         (id, identifier, dedupe_key, sgv, mbg, date, date_string,
          direction, device, type, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(dedupe_key) DO UPDATE SET
-         identifier = excluded.identifier,
-         sgv = excluded.sgv,
-         mbg = excluded.mbg,
-         date = excluded.date,
-         date_string = excluded.date_string,
-         direction = excluded.direction,
-         device = excluded.device,
-         type = excluded.type`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       identifier,
       dedupeKey,
@@ -2437,6 +2479,7 @@ export class SqliteDocumentRepository {
     // Final boundary also protects internal/importer writes and old values
     // retained by PATCH before publishing the canonical snapshot.
     document = sanitizeStoredDocument(document);
+    if (collection === ENTRIES) removeLegacyEntryCredentials(document);
     if (policy === "legacy" && collection === "profile") validateLegacyProfileStartDate(document);
     const api3Collection = collection as Api3CollectionName;
     const revision = (existing?.revision ?? 0) + 1;
@@ -2473,42 +2516,59 @@ export class SqliteDocumentRepository {
 
     const finishReadMutation = this.onBeforeDataMutation?.(collection, id, existing?.body, body);
     try {
-      this.sql.exec(
-        `INSERT INTO documents
-          (collection, id, body, sort_time, created_at, updated_at, identifier,
-           identifier_present, srv_created, srv_modified, is_valid, fallback_key, revision,
-           srv_metadata_version, effective_modified)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-         ${existing === undefined
-      ? ""
-      : `ON CONFLICT(collection, id) DO UPDATE SET
-           body = excluded.body,
-           sort_time = excluded.sort_time,
-           updated_at = excluded.updated_at,
-           identifier = excluded.identifier,
-           identifier_present = excluded.identifier_present,
-           srv_created = excluded.srv_created,
-           srv_modified = excluded.srv_modified,
-           effective_modified = excluded.effective_modified,
-           is_valid = excluded.is_valid,
-           fallback_key = excluded.fallback_key,
-           revision = excluded.revision,
-           srv_metadata_version = excluded.srv_metadata_version`}`,
-        collection,
-        id,
-        body,
-        sortTime(stored, existing?.sort_time ?? now),
-        existing?.created_at ?? now,
-        now,
-        identifier,
-        identity.present,
-        srvCreated,
-        srvModified,
-        isValid,
-        fallbackKey(stored, collection),
-        revision,
-        effectiveModified,
-      );
+      const sortTimestamp = sortTime(stored, existing?.sort_time ?? now);
+      const key = fallbackKey(stored, collection);
+      if (policy === "legacy" && collection === ENTRIES && existing !== undefined) {
+        // Always persist the new revision, including for exact retries. Check
+        // derived metadata individually so replays can also repair older rows.
+        const changed = changedAssignments(existing, {
+          body, sort_time: sortTimestamp, updated_at: now, identifier, identifier_present: identity.present,
+          srv_created: srvCreated, srv_modified: srvModified, effective_modified: effectiveModified,
+          is_valid: isValid, fallback_key: key, srv_metadata_version: 1,
+        });
+        const assignments = changed.sql === "" ? "revision = ?" : `${changed.sql}, revision = ?`;
+        this.sql.exec(
+          `UPDATE documents SET ${assignments} WHERE collection = ? AND id = ?`,
+          ...changed.values, revision, collection, id,
+        );
+      } else {
+        this.sql.exec(
+          `INSERT INTO documents
+            (collection, id, body, sort_time, created_at, updated_at, identifier,
+             identifier_present, srv_created, srv_modified, is_valid, fallback_key, revision,
+             srv_metadata_version, effective_modified)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+           ${existing === undefined
+        ? ""
+        : `ON CONFLICT(collection, id) DO UPDATE SET
+             body = excluded.body,
+             sort_time = excluded.sort_time,
+             updated_at = excluded.updated_at,
+             identifier = excluded.identifier,
+             identifier_present = excluded.identifier_present,
+             srv_created = excluded.srv_created,
+             srv_modified = excluded.srv_modified,
+             effective_modified = excluded.effective_modified,
+             is_valid = excluded.is_valid,
+             fallback_key = excluded.fallback_key,
+             revision = excluded.revision,
+             srv_metadata_version = excluded.srv_metadata_version`}`,
+          collection,
+          id,
+          body,
+          sortTimestamp,
+          existing?.created_at ?? now,
+          now,
+          identifier,
+          identity.present,
+          srvCreated,
+          srvModified,
+          isValid,
+          key,
+          revision,
+          effectiveModified,
+        );
+      }
       this.sql.exec(
         `INSERT INTO document_changes
           (collection, id, identifier, identifier_present, body, srv_created, srv_modified,
@@ -2607,18 +2667,17 @@ export class SqliteDocumentRepository {
     return materializeApi3(row, TREATMENTS);
   }
 
-  private assertEntryQueryWithinScanBudget(query: DocumentQuery): void {
+  private assertEntryQueryWithinScanBudget(query: DocumentQuery, policy: MaterializationPolicy): void {
     if (!entryQueryNeedsScanGuard(query)) return;
-    const probe = entryScanProbe(query);
-    const beyondBudget = this.sql.exec<{ present: number }>(
-      `SELECT EXISTS(
+    const probe = entryScanProbe(query, policy);
+    const statement = `SELECT EXISTS(
          SELECT 1 FROM documents
          WHERE ${probe.sql}
          ORDER BY sort_time DESC, id ASC
          LIMIT 1 OFFSET ${MAX_UNINDEXED_ENTRY_CANDIDATES}
-       ) AS present`,
-      ...probe.bindings,
-    ).one().present !== 0;
+       ) AS present`;
+    assertSqlQueryWithinLimits(statement, probe.bindings);
+    const beyondBudget = this.sql.exec<{ present: number }>(statement, ...probe.bindings).one().present !== 0;
     if (beyondBudget) {
       throw new DocumentQueryError(
         "QUERY_SCAN_LIMIT",
@@ -2627,26 +2686,39 @@ export class SqliteDocumentRepository {
     }
   }
 
+  private entryQuerySource(filters: DocumentFilter[], policy: MaterializationPolicy): string {
+    // An exact primary key already bounds the entire query. Legacy UUIDs
+    // can match either id or identifier, so keep their ordinary predicate.
+    if (filters.some(filter => filter.field === "_id" && filter.operator === "eq"
+      && typeof filter.value === "string" && (policy === "api3" || filter.literalId || !UUID.test(filter.value)))) {
+      return "documents";
+    }
+    const identity = filters.find(filter => filter.field === "identifier" && filter.operator === "eq"
+      && typeof filter.value === "string");
+    if (identity !== undefined && this.hasDocumentIdentifierIndex()) {
+      // SQLite can prefer time order and scan thousands of entries for one
+      // identifier. Bound this alternative for clients that reuse an identifier.
+      const crowded = this.sql.exec(
+        `SELECT 1 FROM documents INDEXED BY documents_collection_identifier
+         WHERE collection = 'entries' AND identifier = ? LIMIT 1 OFFSET 16`,
+        sqlValue(identity.value),
+      ).toArray().length !== 0;
+      if (!crowded) return "documents INDEXED BY documents_collection_identifier";
+    }
+    const byDateString = policy === "legacy" && filters.some(filter =>
+      filter.field === "dateString" && typeof filter.value === "string"
+      && (filter.operator === "eq" || filter.operator === "gt" || filter.operator === "gte"
+        || filter.operator === "lt" || filter.operator === "lte"));
+    return byDateString ? "documents INDEXED BY documents_entries_date_string_sort" : "documents";
+  }
+
   private queryTreatmentRows(
     query: DocumentQuery,
     policy: MaterializationPolicy,
     collection: Api3CollectionName = TREATMENTS,
     maxLimit = MAX_LIMIT,
   ): DbDocumentV4[] {
-    const useLegacyDateStringIndex = collection === ENTRIES
-      && policy === "legacy"
-      && (query.filters ?? []).some((filter) =>
-        filter.field === "dateString"
-        && typeof filter.value === "string"
-        && (filter.operator === "eq"
-          || filter.operator === "gt"
-          || filter.operator === "gte"
-          || filter.operator === "lt"
-          || filter.operator === "lte")
-      );
-    let source = useLegacyDateStringIndex
-      ? "documents INDEXED BY documents_entries_date_string_sort"
-      : "documents";
+    let source = collection === ENTRIES ? this.entryQuerySource(query.filters ?? [], policy) : "documents";
     const identity = (query.filters ?? []).find(filter => filter.field === "_id"
       && filter.operator === "eq" && typeof filter.value === "string")
       ?? (query.filters ?? []).find(filter => filter.field === "identifier"
@@ -3003,7 +3075,7 @@ export class SqliteDocumentRepository {
     // candidate set and fail closed before executing when it exceeds the
     // explicit Free-plan budget. Never truncate then filter: that would return
     // a plausible but incorrect empty/page result.
-    if (collection === ENTRIES) this.assertEntryQueryWithinScanBudget(query);
+    if (collection === ENTRIES) this.assertEntryQueryWithinScanBudget(query, policy);
     const choices = readPredicates.map(predicate => ({
       statement: `SELECT ${selectedColumns} FROM ${source}
         WHERE ${selectedColumns === "documents.*" ? treatmentSideDateSql(predicate.sql) : predicate.sql}${nativeApi3Order ? " AND collection = 'treatments'" : ""}
@@ -3044,7 +3116,7 @@ export class SqliteDocumentRepository {
     query: DocumentQuery = {},
   ): JsonDocument[] {
     return this.queryTreatmentRows(query, "legacy", collection)
-      .map(materializeLegacy)
+      .map((row) => materializeLegacy(row, collection))
       .map((document) => project(document, query.fields));
   }
 
@@ -3115,7 +3187,7 @@ export class SqliteDocumentRepository {
       undefined,
       ENTRIES,
     );
-    this.writeLegacyEntryShadow(id, entry.dedupeKey, mutation.document);
+    this.writeLegacyEntryShadow(id, entry.dedupeKey, mutation.document, shadow);
     return mutation;
   }
 
@@ -3143,7 +3215,7 @@ export class SqliteDocumentRepository {
       filters,
       sort: query.sort.map((sort) => ({ ...sort })),
       limit: query.count,
-    }, "legacy", ENTRIES, Number.MAX_SAFE_INTEGER).map(materializeLegacy);
+    }, "legacy", ENTRIES, Number.MAX_SAFE_INTEGER).map((row) => materializeLegacy(row, ENTRIES));
   }
 
   countLegacyDocuments(
@@ -3155,21 +3227,9 @@ export class SqliteDocumentRepository {
       filters.push({ field: "type", operator: "eq", value: query.type });
     }
     const countQuery: DocumentQuery = { filters };
-    if (collection === ENTRIES) this.assertEntryQueryWithinScanBudget(countQuery);
+    if (collection === ENTRIES) this.assertEntryQueryWithinScanBudget(countQuery, "legacy");
 
-    const useLegacyDateStringIndex = collection === ENTRIES
-      && filters.some((filter) =>
-        filter.field === "dateString"
-        && typeof filter.value === "string"
-        && (filter.operator === "eq"
-          || filter.operator === "gt"
-          || filter.operator === "gte"
-          || filter.operator === "lt"
-          || filter.operator === "lte")
-      );
-    const source = useLegacyDateStringIndex
-      ? "documents INDEXED BY documents_entries_date_string_sort"
-      : "documents";
+    const source = collection === ENTRIES ? this.entryQuerySource(filters, "legacy") : "documents";
     const clauses = collection === ENTRIES ? ["collection = 'entries'"] : ["collection = ?"];
     const bindings: SqlStorageValue[] = collection === ENTRIES ? [] : [collection];
     for (const filter of filters) {
@@ -3193,7 +3253,7 @@ export class SqliteDocumentRepository {
        LIMIT 1000`,
       Date.now() - 2 * 24 * 60 * 60 * 1_000,
     )) {
-      const document = materializeLegacy(row);
+      const document = materializeLegacy(row, ENTRIES);
       // Locked dataloader classifies mbg first, then applies Number() to a
       // truthy sgv. Keep the properties/clock bucket aligned with realtime.
       if (document.mbg || !document.sgv) continue;
@@ -3207,7 +3267,7 @@ export class SqliteDocumentRepository {
 
   findLegacyEntryById(id: string): JsonDocument | null {
     const canonical = this.findByIdRow(id, ENTRIES);
-    return canonical === undefined ? null : materializeLegacy(canonical);
+    return canonical === undefined ? null : materializeLegacy(canonical, ENTRIES);
   }
 
   currentLegacyEntries(): JsonDocument[] {
@@ -4081,7 +4141,7 @@ export class SqliteDocumentRepository {
     ).toArray();
     return rows
       .map((row) => materializeApi3(row, collection))
-      .map((document) => project(document, query.fields));
+      .map((document) => project(document, query.fields, collection === ENTRIES ? "standalone" : "anywhere"));
   }
 
   documentHistory(
@@ -4089,5 +4149,28 @@ export class SqliteDocumentRepository {
     query: DocumentHistoryQuery,
   ): JsonDocument[] {
     return this.treatmentHistory(query, collection);
+  }
+
+  entriesHistoryPage(query: EntriesHistoryPageQuery): EntriesHistoryPage {
+    if (!Number.isFinite(query.since)) throw new Error("history timestamp must be finite");
+    const select = "SELECT id, body, effective_modified FROM documents WHERE collection = 'entries'";
+    const after = query.after;
+    // A reverse scan of (collection, effective_modified DESC, id ASC) returns
+    // each millisecond in ascending order, with descending IDs within ties.
+    // Two disjoint seeks skip an already-consumed timestamp prefix in the index.
+    const ranges = after === undefined
+      ? `${select} AND effective_modified ${query.inclusive ? ">=" : ">"} ?`
+      : `${select} AND effective_modified = ? AND id < ?
+         UNION ALL ${select} AND effective_modified > ?`;
+    const bindings = after === undefined ? [Math.trunc(query.since)] : [after.modified, after.id, after.modified];
+    const rows = this.sql.exec<{ id: string; body: string; effective_modified: number }>(
+      `${ranges} ORDER BY effective_modified ASC, id DESC LIMIT ?`,
+      ...bindings, boundedLimit(query.limit),
+    ).toArray();
+    const last = rows.at(-1);
+    return {
+      documents: rows.map(row => project(materializeApi3(row, ENTRIES), query.fields, "standalone")),
+      last: last === undefined ? null : { modified: last.effective_modified, id: last.id },
+    };
   }
 }

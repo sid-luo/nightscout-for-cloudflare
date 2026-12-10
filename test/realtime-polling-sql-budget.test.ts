@@ -3,6 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import type { EntryStore } from "../src/entry-store";
 import { decodeEngineIoV4PollingPayload, encodeEngineIoV4PollingPayload, wrapSocketIoV5Packet } from "../src/protocol";
+import { REALTIME_CLEANUP_BATCH, REALTIME_POLL_STALE_SESSION_MS } from "../src/realtime/constants";
 import { RealtimeSessionError, RealtimeSessionService } from "../src/realtime/session-service";
 import { migrateRealtimeOutboundIndexV29, SqliteRealtimeSessionRepository } from "../src/realtime/session-repository";
 
@@ -36,6 +37,151 @@ function recorder(storage: DurableObjectStorage) {
 }
 
 describe("polling cursor budget and durable lease boundaries", () => {
+  it("avoids rescanning all live sessions while an authorized client polls", async () => {
+    const stub = env.ENTRY_STORE.getByName("poll-cleanup-budget-" + crypto.randomUUID());
+    await runInDurableObject(stub, async (instance, state) => {
+      const now = Date.now();
+      const service = new RealtimeSessionService(state.storage, { now: () => now, pollWaitMs: 0 });
+      (instance as unknown as { realtime: RealtimeSessionService }).realtime = service;
+      const { sid } = service.createHandshake();
+      const authorize = encodeEngineIoV4PollingPayload([
+        wrapSocketIoV5Packet({ type: "connect", namespace: "/" }),
+        wrapSocketIoV5Packet({ type: "event", namespace: "/", data: ["authorize", { client: "web" }] }),
+      ]);
+      await service.submitPost(sid, service.beginPost(sid), authorize);
+      expect(new SqliteRealtimeSessionRepository(state.storage).requireSession(sid).readAllowed).toBe(true);
+      await service.poll(sid);
+      for (let i = 1; i < 64; i++) service.createHandshake();
+      const capture = recorder(state.storage);
+      const cleanupReads = (report: Measurement) => report.queries.filter(q => q.sql.includes("FROM realtime_sessions")
+        && q.sql.includes("last_seen_at") && q.sql.includes("transport = 'polling'")).reduce((n, q) => n + q.reads, 0);
+      try {
+        for (let i = 0; i < 8; i++) {
+          expect(await instance.realtimePollEnvelope(sid)).toMatchObject({ ok: true, value: { payload: "6" } });
+        }
+        const report = capture.take("eight polls, 64 live sessions");
+        console.info("POLLING_LIVE_CLEANUP=" + JSON.stringify({ cleanupReads: cleanupReads(report), reads: report.reads, writes: report.writes }));
+        expect(report.writes).toBe(0);
+        expect(cleanupReads(report)).toBe(0);
+
+        (instance as unknown as { realtime: RealtimeSessionService }).realtime =
+          new RealtimeSessionService(state.storage, { now: () => now, pollWaitMs: 0 });
+        expect(await instance.realtimePollEnvelope(sid)).toMatchObject({ ok: true, value: { payload: "6" } });
+        const cold = capture.take("after session service reconstruction");
+        expect(await instance.realtimePollEnvelope(sid)).toMatchObject({ ok: true, value: { payload: "6" } });
+        const repeat = capture.take("second poll after reconstruction");
+        console.info("POLLING_COLD_CLEANUP=" + JSON.stringify({ coldCleanupReads: cleanupReads(cold),
+          repeatCleanupReads: cleanupReads(repeat), coldTotalReads: cold.reads, repeatTotalReads: repeat.reads }));
+        expect(cleanupReads(cold)).toBeGreaterThanOrEqual(64);
+        expect(cleanupReads(repeat)).toBe(0);
+        expect(cold.writes + repeat.writes).toBe(0);
+      } finally {
+        capture.restore();
+      }
+    });
+  });
+
+  it.each(["GET", "POST"] as const)("durably closes a polling session when its pong expires during an outstanding %s", async method => {
+    const stub = env.ENTRY_STORE.getByName("poll-timeout-" + crypto.randomUUID());
+    await runInDurableObject(stub, async (instance, state) => {
+      let now = Date.now();
+      const service = new RealtimeSessionService(state.storage, { now: () => now, pollWaitMs: 10 });
+      (instance as unknown as { realtime: RealtimeSessionService }).realtime = service;
+      const { sid } = service.createHandshake();
+      now += 25_000;
+      expect(await instance.realtimePollEnvelope(sid)).toMatchObject({ ok: true, value: { payload: "2" } });
+      now += 19_999;
+      if (method === "GET") {
+        const pending = instance.realtimePollEnvelope(sid);
+        now++;
+        expect(await pending).toMatchObject({ ok: false, error: { code: "unknown_sid" } });
+      } else {
+        const lease = service.beginPost(sid);
+        now++;
+        const pong = encodeEngineIoV4PollingPayload([{ type: "pong" }]);
+        expect(await instance.realtimeSubmitPost(sid, lease, pong)).toMatchObject({ ok: false, error: { code: "unknown_sid" } });
+      }
+      const repository = new SqliteRealtimeSessionRepository(state.storage);
+      expect(repository.getSession(sid)).toBeNull();
+      expect(await instance.realtimeValidateSession(sid)).toMatchObject({ ok: false, error: { code: "unknown_sid" } });
+    });
+  });
+
+  it("rechecks persisted polling timestamps at their stale boundary, after rollback and after restart", async () => {
+    await runInDurableObject(env.ENTRY_STORE.getByName("poll-cleanup-boundaries-" + crypto.randomUUID()), (_, state) => {
+      const now = Date.now();
+      const stale = now - REALTIME_POLL_STALE_SESSION_MS;
+      const repository = new SqliteRealtimeSessionRepository(state.storage);
+      const socket = repository.createSession(stale, "websocket");
+      const fresh = repository.createSession(now);
+      expect(repository.cleanupOpportunity(now)).toEqual([]);
+      for (let i = 0; i <= REALTIME_CLEANUP_BATCH; i++) repository.createSession(stale - 5);
+      expect(() => state.storage.transactionSync(() => {
+        expect(repository.cleanupOpportunityInTransaction(now)).toHaveLength(REALTIME_CLEANUP_BATCH);
+        throw new Error("test rollback");
+      })).toThrow("test rollback");
+      expect(repository.cleanupOpportunity(now)).toHaveLength(REALTIME_CLEANUP_BATCH);
+      expect(repository.cleanupOpportunity(now - 1)).toHaveLength(1);
+      expect(repository.cleanupOpportunity(now)).toEqual([]);
+
+      fresh.lastSeenAt = stale + 2;
+      repository.updateSession(fresh);
+      expect(repository.cleanupOpportunity(now + 1)).toEqual([]);
+      const afterRestart = new SqliteRealtimeSessionRepository(state.storage);
+      expect(afterRestart.cleanupOpportunity(now + 1)).toEqual([]);
+      expect(afterRestart.cleanupOpportunity(now + 2)).toEqual([{ sid: fresh.sid, socketConnected: false }]);
+      expect(afterRestart.getSession(socket.sid)).not.toBeNull();
+    });
+  });
+
+  it("keeps another polling client's backlog out of the WebSocket alarm lookup", async () => {
+    const stub = env.ENTRY_STORE.getByName("polling-backlog-" + crypto.randomUUID());
+    const reports = await runInDurableObject(stub, async (instance, state) => {
+      const now = Date.now();
+      const service = new RealtimeSessionService(state.storage, { now: () => now, pollWaitMs: 0 });
+      (instance as unknown as { realtime: RealtimeSessionService }).realtime = service;
+      const live = service.createHandshake().sid;
+      const slow = service.createHandshake().sid;
+      const repository = new SqliteRealtimeSessionRepository(state.storage);
+      const meter = recorder(state.storage);
+      try {
+        const empty = await instance.realtimePollEnvelope(live);
+        expect(empty).toMatchObject({ ok: true, value: { payload: "6" } });
+        const emptyPoll = meter.take("empty-poll");
+        repository.enqueueFrames(slow, Array.from({ length: 120 }, () => "4data"), now);
+        meter.take("prepare polling backlog");
+        expect(await instance.realtimePollEnvelope(live)).toEqual(empty);
+        const backloggedPoll = meter.take("another client owns 120 polling frames");
+        expect(service.nextDeadline()).toBeNull();
+        const socket = repository.createSession(now, "websocket");
+        repository.enqueueFrames(socket.sid, ["4first"], now + 20);
+        repository.enqueueFrames(socket.sid, ["4second"], now + 10);
+        meter.take("prepare mixed backlog");
+        expect(service.nextDeadline()).toBe(now + 10);
+        const mixed = meter.take("120 polling and 2 websocket frames");
+        expect(repository.listQueuedWebSocketSessionIds(16)).toEqual([socket.sid]);
+        const other = repository.createSession(now, "websocket");
+        repository.enqueueFrames(other.sid, ["4earlier"], now + 5);
+        expect(service.nextDeadline()).toBe(now + 5);
+        expect(repository.listQueuedWebSocketSessionIds(16)).toEqual([other.sid, socket.sid]);
+        expect(repository.dequeueFrames(other.sid)).toEqual(["4earlier"]);
+        expect(service.nextDeadline()).toBe(now + 10);
+        expect(repository.dequeueFrames(socket.sid)).toEqual(["4first", "4second"]);
+        expect(service.nextDeadline()).toBeNull();
+        repository.scheduleWebSocketClosure(socket.sid, 1000, "cleanup", now, now);
+        expect(service.nextDeadline()).toBe(now);
+        expect(repository.dequeueFrames(slow)).toHaveLength(120);
+        return [emptyPoll, backloggedPoll, mixed].map(({ label, reads, writes }) => ({ label, reads, writes }));
+      } finally {
+        meter.restore();
+      }
+    });
+    console.log("POLLING_BACKLOG=" + JSON.stringify(reports));
+    expect(reports[1]!.reads - reports[0]!.reads).toBeLessThan(20);
+    expect(reports[2]!.reads).toBeLessThan(20);
+    expect(reports.every(report => report.writes === 0)).toBe(true);
+  });
+
   for (const connections of [1, 4]) {
     it(`measures ${connections} live SIDs through empty polls and five minutes of complete RPC heartbeats`, async () => {
       const stub = env.ENTRY_STORE.getByName(`polling-cursors-${crypto.randomUUID()}`);

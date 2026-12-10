@@ -5,11 +5,16 @@ import type {
   Api3MutationOptions,
   DocumentMutationResult,
   DocumentQuery,
+  EntriesHistoryPage,
+  EntriesHistoryPageQuery,
 } from "../document-repository";
 import { permissionGroupsAllow } from "../permissions";
+import { durableObjectDailyQuotaCode } from "../platform-errors";
 import {
   API3_MESSAGES,
   Api3InputError,
+  parseEntriesHistoryCursor,
+  formatEntriesHistoryCursor,
   ifUnmodifiedSince,
   normalizeApi3Date,
   parseApi3Document,
@@ -308,8 +313,7 @@ function project(document: JsonDocument, fields: string[] | undefined): JsonDocu
   return projected;
 }
 
-function documentModified(document: JsonDocument): number | null {
-  const value = document.srvModified;
+function modificationTimestamp(value: JsonDocument[string] | undefined): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
   if (typeof value === "string") {
     const parsed = Date.parse(value);
@@ -500,7 +504,7 @@ async function readTreatment(
   if (value === null) return api3Status(404);
   const document = JSON.parse(value) as JsonDocument;
   if (document.isValid === false) return api3Status(410);
-  const modified = documentModified(document);
+  const modified = modificationTimestamp(document.srvModified);
   const headers = lastModifiedHeaders(modified);
   if (conditionallyNotModified(request, modified)) {
     return new Response(null, { status: 304, headers });
@@ -544,6 +548,38 @@ async function searchTreatments(
   return renderApi3(api3FormatFromRequest(request, extension), result);
 }
 
+async function renderEntriesHistoryPage(
+  request: Request,
+  store: DurableObjectStub<EntryStore>,
+  extension: string | undefined,
+  query: EntriesHistoryPageQuery,
+): Promise<Response> {
+  let page: EntriesHistoryPage;
+  try {
+    page = JSON.parse(await store.api3EntriesHistoryPage(JSON.stringify(query)));
+  } catch (error) {
+    // During a rolling update, a previous isolate can only serve time-based pages.
+    if (error instanceof Error && (/^RPC receiver does not implement the method "api3EntriesHistoryPage"\.?$/.test(error.message)
+      || error.message === "Unsupported diagnostic read operation")) {
+      return api3Status(503, "Entries history cursor is temporarily unavailable", undefined, { "Retry-After": "5" });
+    }
+    throw error;
+  }
+  const headers = lastModifiedHeaders(page.last?.modified ?? null);
+  headers.set("Access-Control-Expose-Headers", "ETag, X-NSCF-Next-Cursor");
+  if (page.last !== null) {
+    headers.set("ETag", `W/"${page.last.modified}"`);
+    if (page.documents.length === query.limit) {
+      headers.set("X-NSCF-Next-Cursor", formatEntriesHistoryCursor(page.last));
+    }
+  }
+  // A previous storage isolate can expand _all in a comma-separated projection.
+  const documents = query.fields?.includes("_all")
+    ? page.documents.map(document => project(document, query.fields))
+    : page.documents;
+  return renderApi3(api3FormatFromRequest(request, extension), documents, headers);
+}
+
 async function historyTreatments(
   request: Request,
   url: URL,
@@ -561,11 +597,21 @@ async function historyTreatments(
     request.headers.get("Last-Modified"),
     maxLimit,
   );
+  if (collection === "entries") {
+    const cursor = parseEntriesHistoryCursor(url, request.headers, input.since);
+    if (cursor !== undefined) {
+      return renderEntriesHistoryPage(request, store, route.extension, {
+        ...input,
+        ...(cursor === null ? {} : { after: cursor }),
+      });
+    }
+  }
   const requestedFields = input.fields;
   const storageInput = { ...input };
   if (requestedFields !== undefined) {
     storageInput.fields = Array.from(new Set([
       ...requestedFields,
+      ...(collection === "entries" ? ["srvModified"] : []),
       "identifier",
       "srvCreated",
       "created_at",
@@ -578,15 +624,12 @@ async function historyTreatments(
   const headers = new Headers();
   if (result.length > 0) {
     const maximum = Math.max(...result.map((document) => {
-      const modified = documentModified(document);
-      if (modified !== null) return modified;
-      const createdAt = document.created_at;
-      const parsed = typeof createdAt === "number"
-        ? createdAt
-        : typeof createdAt === "string"
-          ? Date.parse(createdAt)
-          : Number.NaN;
-      return Number.isFinite(parsed) ? Math.trunc(parsed) : Number.NaN;
+      // Imported Entries can retain a text srvModified. Their indexed
+      // effective_modified falls back to date unless srvModified is numeric.
+      if (collection === "entries" && typeof document.srvModified !== "number") {
+        return modificationTimestamp(document.date) ?? Number.NaN;
+      }
+      return modificationTimestamp(document.srvModified) ?? modificationTimestamp(document.created_at) ?? Number.NaN;
     }));
     if (Number.isFinite(maximum)) {
       headers.set("Last-Modified", new Date(maximum).toUTCString());
@@ -671,6 +714,7 @@ async function handleApi3Collection(
     }
     return api3Status(404, "Bad operation or collection");
   } catch (error) {
+    if (durableObjectDailyQuotaCode(error) !== null) throw error;
     if (error instanceof Api3RenderError) {
       console.error(JSON.stringify({
         message: `API3 ${collection} render failed`,
@@ -758,18 +802,28 @@ export async function handleApi3LastModified(
   store: DurableObjectStub<EntryStore>,
   authorization: Api3Authorization,
 ): Promise<Response> {
-  const collections: Record<string, number> = {};
-  for (const collection of [
+  const readable = ([
     "devicestatus",
     "entries",
     "food",
     "profile",
     "settings",
     "treatments",
-  ] as const) {
-    if (!allowed(authorization, collection, "read")) continue;
-    const modified = await store.api3CollectionLastModified(collection);
-    if (modified !== null) collections[collection] = modified;
+  ] as const).filter(collection => allowed(authorization, collection, "read"));
+  let collections: Record<string, number> = {};
+  if (readable.length > 0) {
+    try {
+      collections = await store.api3LastModifiedForCollections(readable);
+    } catch (error) {
+      // A previous isolate can lack either the RPC or its diagnostics allowlist entry.
+      if (!(error instanceof Error)
+        || (!/^RPC receiver does not implement the method "api3LastModifiedForCollections"\.?$/.test(error.message)
+          && error.message !== "Unsupported diagnostic read operation")) throw error;
+      for (const collection of readable) {
+        const modified = await store.api3CollectionLastModified(collection);
+        if (modified !== null) collections[collection] = modified;
+      }
+    }
   }
   return api3Result({ srvDate: Date.now(), collections });
 }

@@ -22,6 +22,7 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_ENTRIES = 32;
 const RAW_KEY = "raw";
 const ENTRY_BYTES = 256;
+const MIN_PARTIAL_PROJECTION_ROWS = 64;
 
 /** Raw and query-path prefixes share one bounded per-object allocation. */
 export class LegacyDeviceStatusCandidateCache<Row extends LegacyDeviceStatusCandidate> {
@@ -94,13 +95,13 @@ export class LegacyDeviceStatusCandidateCache<Row extends LegacyDeviceStatusCand
     return this.peekKey(this.projectionKey(this.normalizedFields(fields)), limit);
   }
 
-  peekProjectedRows(fields: readonly string[], limit: number): IterableIterator<Row> | undefined {
-    return this.peekKeyRows(this.projectionKey(this.normalizedFields(fields)), limit);
+  peekProjectedRows(fields: readonly string[], limit: number, allowPartial = false): IterableIterator<Row> | undefined {
+    return this.peekKeyRows(this.projectionKey(this.normalizedFields(fields)), limit, allowPartial);
   }
 
   /**
-   * Cold reads stay lazy. Admit only real EOF or the complete original SQL
-   * candidate boundary; an early successful filter cannot cache a short prefix.
+   * Cold reads stay lazy. An expensive early match can retain the visited
+   * prefix, but only real EOF proves that no more source rows exist.
    */
   *readProjected(
     fields: readonly string[],
@@ -169,7 +170,8 @@ export class LegacyDeviceStatusCandidateCache<Row extends LegacyDeviceStatusCand
           try { cursor.return?.(); }
           catch (error) { failed = true; if (!throwing) throw error; }
         }
-        if (!failed && cacheable && generation === this.generation && (done || visited === limit)) {
+        if (!failed && cacheable && generation === this.generation &&
+          (done || visited === limit || visited >= MIN_PARTIAL_PROJECTION_ROWS)) {
           this.storeReserved(key, { rows, limit, complete: done && visited < limit,
             fields: paths, bytes }, reserved);
           reserved = 0;
@@ -255,9 +257,9 @@ export class LegacyDeviceStatusCandidateCache<Row extends LegacyDeviceStatusCand
     const rows = this.peekKeyRows(key, limit);
     return rows === undefined ? undefined : [...rows];
   }
-  private peekKeyRows(key: string, limit: number): IterableIterator<Row> | undefined {
+  private peekKeyRows(key: string, limit: number, allowPartial = false): IterableIterator<Row> | undefined {
     const cached = this.entries.get(key);
-    if (cached === undefined || (cached.rows.length < limit && !cached.complete)) return undefined;
+    if (cached === undefined || (!allowPartial && cached.rows.length < limit && !cached.complete)) return undefined;
     this.entries.delete(key);
     this.entries.set(key, cached);
     // Capture the immutable packed prefix, so a fork/upsert/clear cannot alter

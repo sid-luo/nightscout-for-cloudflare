@@ -255,7 +255,7 @@ describe("bounded query-field device candidate representations", () => {
         .toEqual(expected);
     }
     expect(new LegacyDeviceStatusQuery("?find[pump.a]=1&sort[device]=1&sort[created_at]=-1&sort[tuple]=invalid")
-      .projectionFields).toEqual(["created_at", "pump.a"]);
+      .projectionFields).toEqual(["created_at", "device", "pump.a"]);
   });
 
   it("returns original cold rows and projected warm rows without retaining mutable aliases", () => {

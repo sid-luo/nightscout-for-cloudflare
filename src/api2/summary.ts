@@ -262,7 +262,7 @@ function summaryState(properties: RealtimeDocument): RealtimeDocument {
 
 /** Stateless Cloudflare adapter for locked api2/summary/index.js. */
 export function buildNightscoutSummary(
-  snapshot: RealtimeSnapshot,
+  snapshot: RealtimeSnapshot | Pick<RealtimeSnapshot, "sgvs" | "profiles" | "treatments">,
   hours: unknown = 6,
   now = Date.now(),
   properties: RealtimeDocument = {},

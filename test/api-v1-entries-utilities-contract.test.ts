@@ -1,5 +1,9 @@
-import { SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { SELF, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import worker from "../src/index";
+import type { HistoryQuery } from "../src/model";
+import { measureDiagnosticRead } from "../src/read-diagnostics";
 
 const TEST_API_SECRET = "nscf-test-secret-20260717";
 
@@ -55,6 +59,61 @@ function encodedSegment(value: string): string {
 }
 
 describe("locked v1 Entries times and slice utilities", () => {
+  it("bounds expanded literal prefixes while preserving numeric dates, ties and regex filtering", async () => {
+    const name = tenant("literal-prefix-audit");
+    const metrics = await runInDurableObject(env.ENTRY_STORE.getByName(name), async (instance, state) => {
+      const start = Date.UTC(2026, 7, 1);
+      const rows = Array.from({ length: 1024 }, (_, index) => {
+        const day = Math.floor(index / 256), minute = index % 256;
+        return { _id: index.toString(16).padStart(24, "0"), type: "sgv", sgv: 120,
+          dateString: new Date(start + day * 86_400_000 + minute * 60_000).toISOString(),
+          date: start + minute * 60_000 + (3 - day) * 1000 };
+      });
+      state.storage.transactionSync(() => {
+        for (const row of rows) state.storage.sql.exec(
+          "INSERT INTO documents(collection,id,body,sort_time,created_at,updated_at) VALUES('entries',?,?,?,?,?)",
+          row._id, JSON.stringify(row), row.date, row.date, row.date);
+      });
+      const samples: { count: number; returned: number; reads: number }[] = [];
+      const forwarded = new Proxy(instance, { get(target, key) {
+        if (key === "getEntriesJson") return async (query: HistoryQuery) => {
+          const { value, measurement } = await measureDiagnosticRead(state.storage.sql, "getEntriesJson",
+            () => instance.getEntriesJson(query), crypto.randomUUID());
+          samples.push({ count: query.count, returned: JSON.parse(value).result.length, reads: measurement.rowsRead });
+          return value;
+        };
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      } });
+      const configured = { ...env, ENTRY_STORE: { getByName: () => forwarded } } as unknown as Parameters<typeof worker.fetch>[1];
+      const prefix = encodedSegment("2026-08-{01..04}");
+      const routes = [`/api/v1/times/${prefix}`, `/api/v2/slice/entries/dateString/sgv/${prefix}`];
+      async function query(path: string, selected: typeof rows) {
+        samples.length = 0;
+        const response = await worker.fetch(new Request(withTenant(path + ".json?count=2", name)), configured);
+        expect(response.status).toBe(200);
+        const expected = selected.slice().sort((a, b) => b.date - a.date || a._id.localeCompare(b._id)).slice(0, 2);
+        expect((await response.json<JsonObject[]>()).map(row => row._id)).toEqual(expected.map(row => row._id));
+        return samples.slice();
+      }
+      const ordinary = [];
+      for (const route of routes) ordinary.push(await query(route, rows));
+      const regex = await query(routes[0] + "/T00:00", rows.filter(row => row.dateString.includes("T00:00")));
+      const tied = start + 42 * 86_400_000;
+      for (const row of rows.slice(0, 4)) {
+        row.date = tied;
+        state.storage.sql.exec("UPDATE documents SET body=?, sort_time=? WHERE collection='entries' AND id=?",
+          JSON.stringify(row), row.date, row._id);
+      }
+      const ties = await query(routes[1]!, rows);
+      return { ordinary, regex, ties };
+    });
+    console.log("LITERAL_PREFIX_HTTP=" + JSON.stringify(metrics));
+    for (const route of metrics.ordinary) expect(route.map(q => q.returned)).toEqual([3, 3, 3, 3]);
+    expect(metrics.regex.map(q => q.returned)).toEqual([256, 256, 256, 256]);
+    expect(metrics.ties.map(q => q.returned)).toEqual([3, 256, 3, 3, 3]);
+  });
+
   it("expands the locked numeric-brace slice/times patterns and preserves count/order", async () => {
     const name = tenant("v1-times-slice");
     const timestamps = [

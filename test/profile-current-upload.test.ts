@@ -154,7 +154,7 @@ describe("Profile/current after unrelated uploads", () => {
         expect(samples[0]!.fastCalls).toBe(0); expect(samples[0]!.originalCalls).toBe(1);
         expect(samples[1]!.validityCalls).toBe(0);
         expect(samples[1]!.originalCalls).toBe(1); expect(samples[1]!.fastCalls).toBe(0);
-        expect(samples[1]!.reads).toBe(specimen.count * 2 + 7);
+        expect(samples[1]!.reads).toBe(specimen.count * 2 + 5);
         // A successful business upload clears shared query entries. A refusal
         // may survive that loss because it cannot authorize a profile response.
         expect((await upload(state, configured, 2)).status).toBe(200);

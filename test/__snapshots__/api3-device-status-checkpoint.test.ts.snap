@@ -104,22 +104,22 @@ exports[`API3 device-status checkpoint payload > reuses newly enrolled native pl
   "uploads": [
     {
       "nativeReads": 25,
-      "reads": 71,
+      "reads": 70,
       "writes": 18,
     },
     {
       "nativeReads": 25,
-      "reads": 73,
+      "reads": 72,
       "writes": 17,
     },
     {
       "nativeReads": 25,
-      "reads": 73,
+      "reads": 72,
       "writes": 17,
     },
     {
       "nativeReads": 33,
-      "reads": 81,
+      "reads": 80,
       "writes": 17,
     },
   ],

@@ -44,3 +44,9 @@ export function isDurableObjectReadQuotaError(error: unknown): boolean {
   return error instanceof Error
     && /(?:^|:\s*)Exceeded allowed rows read in Durable Objects free tier\.?$/.test(error.message.trim());
 }
+
+export function durableObjectDailyQuotaCode(error: unknown) {
+  if (isDurableObjectWriteQuotaError(error)) return "storage_write_quota_exceeded";
+  if (isDurableObjectReadQuotaError(error)) return "storage_read_quota_exceeded";
+  return null;
+}

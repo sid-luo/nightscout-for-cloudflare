@@ -584,7 +584,15 @@ export function migrateRealtimeNotificationStateV13(
 }
 
 export class SqliteRealtimeSessionRepository {
+  private nextPollingCleanupAt = Number.NEGATIVE_INFINITY;
+
   constructor(private readonly storage: DurableObjectStorage) {}
+
+  private notePollingTimestamp(transport: RealtimeTransport, lastSeenAt: number): void {
+    if (transport === REALTIME_TRANSPORT) {
+      this.nextPollingCleanupAt = Math.min(this.nextPollingCleanupAt, lastSeenAt + REALTIME_POLL_STALE_SESSION_MS);
+    }
+  }
 
   createSession(
     now: number,
@@ -605,6 +613,7 @@ export class SqliteRealtimeSessionRepository {
     const sid = randomSessionId();
     const socketSid = randomSessionId();
     const expiresAt = now + REALTIME_PING_INTERVAL_MS + REALTIME_PING_TIMEOUT_MS;
+    this.notePollingTimestamp(transport, now);
     // EIO3 clients own the heartbeat and therefore have no server-ping due
     // time. Reuse the expiry deadline so the shared alarm query stays bounded.
     const nextPingAt = engineProtocol === 4
@@ -1028,24 +1037,28 @@ export class SqliteRealtimeSessionRepository {
     now: number,
     limit = REALTIME_CLEANUP_BATCH,
   ): ExpiredRealtimeSession[] {
-    return this.storage.transactionSync(() =>
-      this.cleanupOpportunityInTransaction(now, limit),
-    );
+    if (now < this.nextPollingCleanupAt) return [];
+    // Existing rows can first become stale at this timestamp. New or
+    // backdated polling writes lower the bound in notePollingTimestamp().
+    const oldest = this.storage.sql.exec<{ oldest: number | null }>(
+      "SELECT MIN(last_seen_at) AS oldest FROM realtime_sessions WHERE transport = 'polling'",
+    ).one().oldest;
+    this.nextPollingCleanupAt = Math.min(oldest ?? now, now) + REALTIME_POLL_STALE_SESSION_MS;
+    if (now < this.nextPollingCleanupAt) return [];
+    // Keep the old (due) bound until a later read proves the committed table
+    // clear. A failed deletion or a full batch can leave older rows behind.
+    return this.storage.transactionSync(() => this.cleanupOpportunityInTransaction(now, limit));
   }
 
   cleanupOpportunityInTransaction(
     now: number,
     limit = REALTIME_CLEANUP_BATCH,
   ): ExpiredRealtimeSession[] {
+    if (now < this.nextPollingCleanupAt) return [];
     const boundedLimit = Math.max(1, Math.min(REALTIME_CLEANUP_BATCH, Math.trunc(limit)));
     const expired = this.storage.sql
-      .exec<SessionRow>(
-        `SELECT sid, socket_sid, engine_protocol, transport,
-                socket_connected, authorized, read_allowed,
-                write_allowed, treatment_write_allowed,
-                created_at, last_seen_at, next_ping_at, pong_deadline, expires_at,
-                next_sequence, outbound_packets, outbound_bytes,
-                poll_token, poll_deadline, post_token, post_deadline
+      .exec<{ sid: string; socket_connected: number }>(
+        `SELECT sid, socket_connected
          FROM realtime_sessions
          WHERE transport = 'polling'
            AND last_seen_at <= ?
@@ -1055,23 +1068,34 @@ export class SqliteRealtimeSessionRepository {
         boundedLimit,
       )
       .toArray()
-      .map((row) => ({ sid: row.sid, socketConnected: row.socket_connected === 1 }));
+      .map(row => ({ sid: row.sid, socketConnected: row.socket_connected === 1 }));
     for (const session of expired) this.deleteSessionInTransaction(session.sid);
-
     return expired;
   }
 
   nextDeadline(): number | null {
     // WebSocket heartbeat deadlines live in hibernatable attachments. SQLite
     // retains only application frames and durable close retries.
+    // The FIFO primary key starts with sid. Seek directly to the next queued
+    // session so a slow polling client's packets never need to be visited to
+    // schedule a WebSocket wake. Idle sessions have no FIFO rows to inspect.
     return this.storage.sql
       .exec<DeadlineRow>(
         `SELECT MIN(deadline) AS deadline
          FROM (
-           SELECT MIN(packet.created_at) AS deadline
-           FROM realtime_outbound_packets AS packet
-           INNER JOIN realtime_sessions AS session ON session.sid = packet.sid
-           WHERE session.transport = 'websocket'
+           SELECT CASE WHEN EXISTS (SELECT 1 FROM realtime_outbound_packets) THEN (
+             WITH RECURSIVE queued(sid) AS (
+               SELECT MIN(sid) FROM realtime_outbound_packets
+               UNION ALL
+               SELECT (SELECT MIN(sid) FROM realtime_outbound_packets WHERE sid > queued.sid)
+               FROM queued WHERE queued.sid IS NOT NULL
+             )
+             SELECT MIN(packet.created_at)
+             FROM queued
+             CROSS JOIN realtime_sessions AS session ON session.sid = queued.sid
+             CROSS JOIN realtime_outbound_packets AS packet ON packet.sid = session.sid
+             WHERE session.transport = 'websocket'
+           ) END AS deadline
            UNION ALL
            SELECT MIN(next_attempt_at) AS deadline
            FROM realtime_websocket_closures
@@ -1081,6 +1105,7 @@ export class SqliteRealtimeSessionRepository {
   }
 
   updateSession(session: RealtimeSession): void {
+    this.notePollingTimestamp(session.transport, session.lastSeenAt);
     this.storage.sql.exec(
       `UPDATE realtime_sessions SET
          engine_protocol = ?, transport = ?,

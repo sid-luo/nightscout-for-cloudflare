@@ -5,8 +5,8 @@ import { ApiError } from "./model";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const FIND_PARAMETER = /^find\[([A-Za-z0-9_.-]+)\](?:\[(\$gt|\$gte|\$lt|\$lte|\$ne|\$exists|\$in)\])?$/;
-const SORT_PARAMETER = /^sort\[([A-Za-z0-9_.-]+)\]$/;
+export const LEGACY_FIND_PARAMETER = /^find\[([A-Za-z0-9_.-]+)\](?:\[(\$eq|\$gt|\$gte|\$lt|\$lte|\$ne|\$exists|\$in)\])?$/;
+export const LEGACY_SORT_PARAMETER = /^sort\[([A-Za-z0-9_.-]+)\]$/;
 const RESERVED_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const MAX_DOCUMENTS = 100;
 const MAX_DEPTH = 16;
@@ -222,9 +222,10 @@ function properties(value: unknown, segments: string[]): unknown[] {
   return properties((value as JsonDocument)[head!], tail);
 }
 
-function comparable(value: unknown): number | string | boolean | null {
+function comparable(value: unknown, field: string): number | string | boolean | null {
   if (typeof value === "number" || typeof value === "boolean") return value;
   if (typeof value !== "string") return value === null ? null : JSON.stringify(value);
+  if (field === "_id") return OBJECT_ID.test(value) ? value.toLowerCase() : value;
   const numeric = Number(value);
   if (value.trim() !== "" && Number.isFinite(numeric)) return numeric;
   const timestamp = Date.parse(value);
@@ -232,15 +233,18 @@ function comparable(value: unknown): number | string | boolean | null {
   return value;
 }
 
-function matches(actual: unknown, operator: string | undefined, expectedText: string): boolean {
+function matches(actual: unknown, operator: string | undefined, expectedText: string, field: string): boolean {
   if (operator === "$exists") return (actual !== undefined) === (expectedText !== "false" && expectedText !== "0");
   if (operator === "$in") {
-    const choices = expectedText.split(",").map((value) => comparable(value.trim()));
-    return choices.some((choice) => comparable(actual) === choice);
+    const choices = expectedText.split(",").map((value) => comparable(value.trim(), field));
+    return choices.some((choice) => comparable(actual, field) === choice);
   }
 
-  const left = comparable(actual);
-  const right = comparable(expectedText);
+  if (field === "_id" && operator !== undefined && (typeof actual !== "string" || OBJECT_ID.test(expectedText) !== OBJECT_ID.test(actual))) {
+    return operator === "$ne";
+  }
+  const left = comparable(actual, field);
+  const right = comparable(expectedText, field);
   if (operator === "$ne") return left !== right;
   if (actual === undefined) return false;
   if (operator === undefined && expectedText.startsWith("/") && expectedText.lastIndexOf("/") > 0) {
@@ -272,13 +276,13 @@ export function filterDocuments(
   }
 
   const predicates: Array<{ field: string; operator: string | undefined; expected: string }> = [];
-  let sort: { field: string; direction: 1 | -1 } | null = null;
+  const sortFields = new Map<string, 1 | -1>();
   for (const [name, expected] of url.searchParams) {
-    const match = FIND_PARAMETER.exec(name);
+    const match = LEGACY_FIND_PARAMETER.exec(name);
     if (match) predicates.push({ field: match[1]!, operator: match[2], expected });
-    const sortMatch = SORT_PARAMETER.exec(name);
+    const sortMatch = LEGACY_SORT_PARAMETER.exec(name);
     if (sortMatch && (expected === "1" || expected === "-1")) {
-      sort = { field: sortMatch[1]!, direction: expected === "1" ? 1 : -1 };
+      sortFields.set(sortMatch[1]!, expected === "1" ? 1 : -1);
     }
   }
 
@@ -287,19 +291,22 @@ export function filterDocuments(
     .filter((document) =>
       predicates.every(({ field, operator, expected }) => {
         const actualValues = properties(document, field.split("."));
-        if (operator === "$ne") return actualValues.every((actual) => matches(actual, operator, expected));
-        return actualValues.some((actual) => matches(actual, operator, expected));
+        if (operator === "$ne") return actualValues.every((actual) => matches(actual, operator, expected, field));
+        return actualValues.some((actual) => matches(actual, operator, expected, field));
       }),
     );
-  if (sort !== null) {
-    const selectedSort = sort;
+  if (sortFields.size > 0) {
+    const sorts = Array.from(sortFields, ([field, direction]) => ({ field, path: field.split("."), direction }));
     filtered.sort((left, right) => {
-      const leftValue = comparable(properties(left, selectedSort.field.split("."))[0]);
-      const rightValue = comparable(properties(right, selectedSort.field.split("."))[0]);
-      if (leftValue === rightValue) return 0;
-      if (leftValue === undefined) return 1;
-      if (rightValue === undefined) return -1;
-      return (leftValue! < rightValue! ? -1 : 1) * selectedSort.direction;
+      for (const { field, path, direction } of sorts) {
+        const leftValue = comparable(properties(left, path)[0], field);
+        const rightValue = comparable(properties(right, path)[0], field);
+        if (leftValue === rightValue) continue;
+        if (leftValue === undefined) return 1;
+        if (rightValue === undefined) return -1;
+        return (leftValue! < rightValue! ? -1 : 1) * direction;
+      }
+      return 0;
     });
   }
   // This helper serves the non-Treatment legacy collections. Upstream only
@@ -345,7 +352,7 @@ function assertTreatmentQueryBindings(query: DocumentQuery): void {
   for (const filter of query.filters ?? []) {
     if (
       filter.field === "_id"
-      && filter.operator === "eq"
+      && filter.operator === "eq" && !filter.literalId
       && typeof filter.value === "string"
       && UUID.test(filter.value)
       && query.legacyUuidHandling !== false
@@ -398,9 +405,9 @@ export function parseTreatmentQuery(
   }
 
   const filters: DocumentFilter[] = [];
-  let sort: DocumentQuery["sort"];
+  const sortFields = new Map<string, "asc" | "desc">();
   for (const [name, expected] of url.searchParams) {
-    const match = FIND_PARAMETER.exec(name);
+    const match = LEGACY_FIND_PARAMETER.exec(name);
     if (name.startsWith("find[") && match === null) {
       throw new ApiError(400, "invalid_query", `unsupported treatments query operator in ${name}`);
     }
@@ -428,6 +435,7 @@ export function parseTreatmentQuery(
         });
       } else if (operator !== undefined) {
         const mapped = {
+          $eq: "eq",
           $gt: "gt",
           $gte: "gte",
           $lt: "lt",
@@ -438,6 +446,7 @@ export function parseTreatmentQuery(
           field,
           operator: mapped[operator as keyof typeof mapped],
           value: treatmentQueryScalar(field, expected),
+          ...(field === "_id" && operator === "$eq" ? { literalId: true } : {}),
         });
       } else if (expected.startsWith("/") && expected.lastIndexOf("/") > 0) {
         throw new ApiError(
@@ -450,7 +459,7 @@ export function parseTreatmentQuery(
       }
     }
 
-    const sortMatch = SORT_PARAMETER.exec(name);
+    const sortMatch = LEGACY_SORT_PARAMETER.exec(name);
     if (sortMatch !== null && (expected === "1" || expected === "-1")) {
       const field = sortMatch[1]!;
       if (field.includes(".")) {
@@ -460,7 +469,7 @@ export function parseTreatmentQuery(
           `nested treatments sort field ${field} is not yet supported by the SQLite adapter`,
         );
       }
-      sort = { field, direction: expected === "1" ? "asc" : "desc" };
+      sortFields.set(field, expected === "1" ? "asc" : "desc");
     }
   }
 
@@ -481,7 +490,7 @@ export function parseTreatmentQuery(
     includeDeleted: true,
     legacyUuidHandling: uuidHandling,
   };
-  if (sort !== undefined) query.sort = sort;
+  if (sortFields.size > 0) query.sort = Array.from(sortFields, ([field, direction]) => ({ field, direction }));
   assertTreatmentQueryBindings(query);
   return query;
 }

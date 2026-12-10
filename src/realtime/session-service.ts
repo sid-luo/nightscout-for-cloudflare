@@ -756,6 +756,7 @@ export class RealtimeSessionService {
     engineProtocol: RealtimeEngineProtocol = 4,
   ): Promise<void> {
     const startedAt = this.now();
+    this.closeExpiredPollingSession(sid, startedAt);
     const initial = this.storage.transactionSync(() =>
       this.requireLiveSession(sid, startedAt, REALTIME_TRANSPORT, engineProtocol)
     );
@@ -1168,6 +1169,7 @@ export class RealtimeSessionService {
     }
 
     const now = this.now();
+    this.closeExpiredPollingSession(sid, now);
     return this.storage.transactionSync(() => {
       const session = this.requireLiveSession(
         sid,
@@ -2167,21 +2169,23 @@ export class RealtimeSessionService {
         (session.pongDeadline !== null && session.pongDeadline <= now)
       )
     ) {
-      this.repository.deleteSessionInTransaction(sid);
-      this.dropPollingRuntime(sid);
       throw new RealtimeSessionError("unknown_sid", "session ID is unknown or expired");
     }
     return session;
   }
 
+  private closeExpiredPollingSession(sid: string, now: number, heartbeat = this.pollingHeartbeats.get(sid)): void {
+    // Poll waits and streamed POST bodies can cross the heartbeat deadline.
+    // Commit the close before reporting an unknown SID to the caller.
+    if (heartbeat !== undefined && (heartbeat.expiresAt <= now
+      || (heartbeat.pongDeadline !== null && heartbeat.pongDeadline <= now))) {
+      this.closeSession(sid);
+    }
+  }
+
   private cleanup(now: number): void {
     for (const [sid, heartbeat] of this.pollingHeartbeats) {
-      if (
-        heartbeat.expiresAt <= now
-        || (heartbeat.pongDeadline !== null && heartbeat.pongDeadline <= now)
-      ) {
-        this.closeSession(sid);
-      }
+      this.closeExpiredPollingSession(sid, now, heartbeat);
     }
     const expired = this.repository.cleanupOpportunity(now);
     for (const session of expired) {

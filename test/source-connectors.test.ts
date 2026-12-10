@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:workers';
+import { SELF, runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
 import { resolveSourceConfig, type SourceConfig, type SourceEnvironment } from '../src/connectors/config';
 import { ConnectorError, externalUrl, requestJson, requestText } from '../src/connectors/http';
 import { mapLinkUp, readLinkUp, readNightscout } from '../src/connectors/sources';
 import { mapGlooko, readGlooko } from '../src/connectors/glooko';
+import { parseEntryPayload } from '../src/model';
+import type { SourceProgress } from '../src/connectors/sources';
+import { SourceConnector } from '../src/source-connector';
 
 const NOW = Date.parse('2026-09-08T00:00:00Z');
 const json = (value: unknown, status = 200, headers: HeadersInit = {}) => new Response(JSON.stringify(value), { status, headers });
@@ -60,17 +65,127 @@ describe('additional connector failure boundaries', () => {
   });
   it('a full timestamp-tie page does not prematurely skip to later records',async()=>{
     const first='111111111111111111111111',second='222222222222222222222222';
-    const mocked=sequence([request=>{expect(new URL(request.url).searchParams.get('find[date][$eq]')).toBe(String(NOW-1000));return json([{_id:second,date:NOW-1000,sgv:110}]);}]);
+    const mocked=sequence([request=>{expect(new URL(request.url).searchParams.get('find[date]')).toBe(String(NOW-1000));return json([{_id:second,date:NOW-1000,sgv:110}]);}]);
     const r=await readNightscout(config('nightscout',{CONNECT_SOURCE_COLLECTIONS:'entries',CONNECT_SOURCE_MAX_COUNT:'1'}),{cursors:{entries:{since:NOW-1000,afterId:first}}},NOW,mocked.fetcher);
     expect(mocked.seen).toHaveLength(1);expect(r.batches[0]?.cursor).toEqual({since:NOW-1000,afterId:second});
   });
 });
 
 describe('Nightscout source collection protocol', () => {
+  it.each(['entries', 'treatments', 'devicestatus', 'profiles'] as const)(
+    'resumes %s through its Worker route with tied times and out-of-order ObjectIds', async collection => {
+      const tenant = 'sync-' + crypto.randomUUID().slice(0, 8);
+      const source = env.ENTRY_STORE.getByName(tenant);
+      const now = Date.now();
+      const ids = ['111111111111111111111111', '111111111111111111111112', '000000000000000000000001'];
+      const rows = ids.map((_id, i) => {
+        const date = now - (i === 2 ? 60_000 : 120_000);
+        const iso = new Date(date).toISOString();
+        return { _id, date, created_at: iso, startDate: iso, type: i === 1 ? 'mbg' : 'sgv',
+          sgv: 100 + i, mbg: 100 + i, eventType: 'Note', notes: String(i), device: 'test' };
+      });
+      if (collection === 'entries') await source.putEntriesJson(parseEntryPayload(rows));
+      else await source.createDocuments(collection === 'profiles' ? 'profile' : collection, JSON.stringify(rows));
+
+      const localFetch: typeof fetch = async (input, init) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        url.searchParams.set('tenant', tenant);
+        return SELF.fetch(url, request);
+      };
+      const cfg = config('nightscout', { CONNECT_SOURCE_COLLECTIONS: collection, CONNECT_SOURCE_MAX_COUNT: '1' });
+      let progress: SourceProgress = { cursors: {} };
+      for (const expected of [ids[0], ids[1], ids[2], undefined]) {
+        const result = await readNightscout(cfg, progress, now, localFetch);
+        const page = result.batches[0]!;
+        expect(page.documents.map(d => d._id)).toEqual(expected ? [expected] : []);
+        progress = { cursors: { [collection]: page.cursor! } };
+      }
+      if (collection === 'profiles') expect(progress.cursors.profiles).toEqual({ since: 0 });
+      const field = collection === 'entries' ? 'date' : collection === 'profiles' ? 'startDate' : 'created_at';
+      const query = new URL(`https://source.example.test/api/v1/${collection}.json`);
+      query.searchParams.set(`find[${field}][$eq]`, String(rows[2]![field]));
+      expect((await (await localFetch(query)).json<Record<string, unknown>[]>()).map(d => d._id)).toEqual([ids[2]]);
+    },
+  );
+  it('resumes profiles stored with numeric and string epoch milliseconds', async () => {
+    const tenant = 'sync-epoch-' + crypto.randomUUID().slice(0, 8);
+    const source = env.ENTRY_STORE.getByName(tenant);
+    const profiles = [NOW - 2, String(NOW - 1)].map((startDate, i) => ({
+      _id: String(i + 1).padStart(24, '0'), startDate, store: {},
+    }));
+    await source.createDocuments('profile', JSON.stringify(profiles));
+    const localFetch: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      url.searchParams.set('tenant', tenant);
+      return SELF.fetch(url, request);
+    };
+    const cfg = config('nightscout', { CONNECT_SOURCE_COLLECTIONS: 'profiles', CONNECT_SOURCE_MAX_COUNT: '1' });
+    let progress: SourceProgress = { cursors: {} };
+    for (const expected of profiles) {
+      const batch = (await readNightscout(cfg, progress, NOW, localFetch)).batches[0]!;
+      expect(batch.documents.map(row => row.startDate)).toEqual([expected.startDate]);
+      expect(batch.cursor?.since).toBe(Number(expected.startDate));
+      progress = { cursors: { profiles: batch.cursor! } };
+    }
+  });
+  it.each([true, false])('persists a refused source window and resumes it independently (also read entries: %s)', async mixed => {
+    const tenant = 'sync-window-' + crypto.randomUUID().slice(0, 8);
+    await runInDurableObject(env.SOURCE_CONNECTOR.getByName(tenant), async (_instance, state) => {
+      const options = { ...env, ENABLE: 'connect', CONNECT_SOURCE: 'nightscout',
+        CONNECT_SOURCE_ENDPOINT: 'https://source.example.test', CONNECT_SOURCE_COLLECTIONS: mixed ? 'profiles,entries' : 'profiles' };
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+      const key = 'source-connector-v1';
+      const calls: string[] = [];
+      let refuse = true;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        calls.push(url.pathname);
+        if (url.pathname.endsWith('/profiles.json')) {
+          expect(url.searchParams.get('nscfSourcePage')).toBe('1');
+          return refuse ? json({ error: { code: 'source_history_window_exceeded' } }, 422) : json([]);
+        }
+        expect(url.searchParams.has('nscfSourcePage')).toBe(false);
+        return json([]);
+      });
+      try {
+        const job = new SourceConnector(state, options);
+        await job.reconcile(tenant);
+        const original = (await state.storage.get<{ nextDue: number; progress: SourceProgress }>(key))!;
+        const cursor = { since: NOW - 10_000, afterId: '111111111111111111111111' };
+        await state.storage.put(key, { ...original, nextDue: NOW, progress: { cursors: { profiles: cursor } } });
+        await job.alarm();
+        const retryAt = NOW + 6 * 3600_000;
+        const health = JSON.parse(await job.statusJson(tenant));
+        expect(health).toMatchObject({ state: mixed ? 'partial' : 'backoff', windowRetryAt: { profiles: retryAt },
+          lastSuccessAt: mixed ? NOW : null, lastErrorCode: 'source_history_window_exceeded',
+          nextAttemptAt: mixed ? NOW + 300_000 : retryAt });
+        expect((await state.storage.get<typeof original>(key))?.progress.cursors.profiles).toEqual(cursor);
+        expect(calls).toEqual(mixed ? ['/api/v1/profiles.json', '/api/v1/entries.json'] : ['/api/v1/profiles.json']);
+        const resumed = new SourceConnector(state, options);
+        calls.length = 0;
+        clock.mockReturnValue(NOW + 300_000);
+        await resumed.alarm();
+        expect(calls).toEqual(mixed ? ['/api/v1/entries.json'] : []);
+        clock.mockReturnValue(retryAt);
+        refuse = false;
+        await resumed.alarm();
+        expect(JSON.parse(await resumed.statusJson(tenant))).toMatchObject({ state: 'ok', lastErrorCode: null, lastSuccessAt: retryAt });
+        const saved = (await state.storage.get<typeof original>(key))!.progress;
+        expect(saved.windowRetryAt).toBeUndefined();
+        expect(saved.cursors.profiles).toEqual({ since: 0 });
+      } finally {
+        vi.unstubAllGlobals();
+        clock.mockRestore();
+        await state.storage.deleteAlarm();
+      }
+    });
+  });
   it('uses a bearer, preserves a base path and selects all four collections', async () => {
     const mocked = sequence([
       request => { expect(request.url).toBe('https://source.example.test/ns/api/v2/authorization/request/reader-token'); return json({ token: 'session-only', exp: NOW / 1000 + 3600 }); },
-      ...['entries','treatments','devicestatus','profile'].map(collection => (request: Request) => {
+      ...['entries','treatments','devicestatus','profiles'].map(collection => (request: Request) => {
         const url = new URL(request.url); expect(url.pathname).toBe(`/ns/api/v1/${collection}.json`);
         expect(request.headers.get('Authorization')).toBe('Bearer session-only'); expect(url.searchParams.has('token')).toBe(false);
         expect(url.searchParams.get('count')).toBe('100'); expect(url.searchParams.has('skip')).toBe(false); return json([]);
@@ -84,7 +199,7 @@ describe('Nightscout source collection protocol', () => {
     const since = NOW - 60_000;
     const first = '111111111111111111111111', second = '222222222222222222222222', third = '333333333333333333333333';
     const mocked = sequence([
-      request => { const q = new URL(request.url).searchParams; expect(q.get('find[date][$eq]')).toBe(String(since)); expect(q.get('find[_id][$gt]')).toBe(first); return json([{ _id: second, date: since, sgv: 100 }]); },
+      request => { const q = new URL(request.url).searchParams; expect(q.get('find[date]')).toBe(String(since)); expect(q.get('find[_id][$gt]')).toBe(first); return json([{ _id: second, date: since, sgv: 100 }]); },
       request => { const q = new URL(request.url).searchParams; expect(q.get('find[date][$gt]')).toBe(String(since)); expect(q.get('count')).toBe('1'); return json([{ _id: third, date: since + 1000, sgv: 101 }]); },
     ]);
     const result = await readNightscout(config('nightscout', { CONNECT_SOURCE_COLLECTIONS: 'entries', CONNECT_SOURCE_MAX_COUNT: '2' }), { cursors: { entries: { since, afterId: first } } }, NOW, mocked.fetcher);
@@ -99,6 +214,12 @@ describe('Nightscout source collection protocol', () => {
 
 describe('LibreLinkUp protocol', () => {
   const row = { FactoryTimestamp: '9/8/2026 12:00:00 AM', ValueInMgPerDl: 110, TrendArrow: 3 };
+  it('treats a rejected login with a null payload as an authentication failure', async () => {
+    const rejected = sequence([() => json({ status: 2, data: null })]);
+    await expect(readLinkUp(config('linkup'), { cursors: {} }, NOW, rejected.fetcher))
+      .rejects.toMatchObject({ code: 'authentication_failed' });
+    expect(rejected.seen).toHaveLength(1);
+  });
   it('merges current glucose with graph, de-duplicates and handles factory UTC time', () => {
     const entries = mapLinkUp({ data: { graphData: [row], connection: { glucoseItem: { ...row, ValueInMgPerDl: 111 } } } });
     expect(entries).toHaveLength(1); expect(entries[0]).toMatchObject({ date: NOW, sgv: 111, direction: 'Flat' });
@@ -137,6 +258,95 @@ describe('Glooko protocol and conversions', () => {
   it('converts v3 mmol/L y while preserving raw value and excluding calculated data', () => {
     const result = mapGlooko({ userProfile: { currentUser: { meterUnits: 'mmol/L' } }, v3Graph: { series: { cgmNormal: [{ x: NOW / 1000, y: 6 }, { x: NOW / 1000 + 300, y: 7, calculated: true }, { x: NOW / 1000 + 600, value: 15000, y: 8.3 }] } } }, 0);
     expect(result[0]?.documents.map(d => d.sgv)).toEqual([108,150]);
+  });
+  it('uses explicit graph units for display-only points and keeps raw values independently', () => {
+    for (const [units, expected] of [
+      [undefined, []], ['unknown', []], ['mmol/kg', []], [['mmol/L'], []],
+      ['mmoll', [108]], [' mmol/L ', [108]], ['mgdl', [6]], [' MG/dL ', [6]],
+    ] as const) {
+      const batches = mapGlooko({
+        userProfile: { currentUser: { meterUnits: units } },
+        v3Graph: { series: { cgmNormal: [
+          { x: NOW / 1000, y: 6 },
+          { x: NOW / 1000 + 300, y: 6.2, value: 15000 },
+        ] } },
+        normalBoluses: [{ pumpTimestamp: new Date(NOW).toISOString(), insulinDelivered: 2 }],
+      }, 0);
+      expect(batches[0]?.documents.map(doc => doc.sgv), String(units)).toEqual([...expected, 150]);
+      expect(batches[1]?.documents).toHaveLength(1);
+      expect(batches.every(batch => batch.cursor === undefined)).toBe(true);
+    }
+  });
+  it('fetches the optional graph when all v2 CGM readings are deleted or calculated', async () => {
+    const progress = { cursors: {}, session: { expires: NOW + 3600_000,
+      data: { cookie: 'session=fixture', user: { currentUser: { glookoCode: 'fixture' } } } } };
+    const skipped = [{ softDeleted: true }, { calculated: true }];
+    const timestamp = new Date(NOW).toISOString();
+    for (const [graph, validReading, expected] of [
+      [true, false, 108], [true, true, 125], [false, false, undefined],
+    ] as const) {
+      const useGraph = graph && !validReading;
+      const mocked = sequence([
+        () => json({ scheduledBasals: [] }),
+        () => json({ normalBoluses: [{ pumpTimestamp: timestamp, insulinDelivered: 1 }] }),
+        () => json({ readings: validReading ? [...skipped, { timestamp, value: 12500 }] : skipped }),
+        ...(useGraph ? [
+          () => json({ currentUser: { glookoCode: 'fixture', meterUnits: 'mmol/L' } }),
+          () => json({ series: { cgmNormal: [{ x: NOW / 1000, y: 6 }] } }),
+        ] : []),
+      ]);
+      const result = await readGlooko(config('glooko', { CONNECT_GLOOKO_USE_V3_GRAPH: String(graph) }),
+        progress, NOW, mocked.fetcher);
+      expect(result.batches[0]?.documents.map(doc => doc.sgv)).toEqual(expected === undefined ? [] : [expected]);
+      expect(result.batches[1]?.documents).toHaveLength(1);
+      expect(mocked.seen).toHaveLength(useGraph ? 5 : 3);
+      expect(progress.cursors).toEqual({});
+    }
+  });
+  it('imports a previously unitless graph point on replay without rewriting earlier rows', async () => {
+    const tenant = 'glooko-replay-' + crypto.randomUUID().slice(0, 8);
+    const date = Math.floor(Date.now() / 1000) * 1000 - 600_000;
+    const key = 'source-connector-v1';
+    await runInDurableObject(env.SOURCE_CONNECTOR.getByName(tenant), async (_instance, state) => {
+      const connector = new SourceConnector(state, { ...env, ENTRY_STORE: env.ENTRY_STORE, ENABLE: 'connect',
+        CONNECT_SOURCE: 'glooko', CONNECT_GLOOKO_SERVER: 'source.example.test', CONNECT_GLOOKO_EMAIL: 'fixture@example.test',
+        CONNECT_GLOOKO_PASSWORD: 'fixture-password', CONNECT_GLOOKO_USE_V3_GRAPH: 'true' });
+      let units: string | undefined;
+      const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+        const url = new URL(String(input));
+        expect(url.host).toBe('source.example.test');
+        switch (url.pathname) {
+          case '/api/v2/users/sign_in': return json({ currentUser: { glookoCode: 'fixture' } }, 200, { 'Set-Cookie': 'session=fixture' });
+          case '/api/v2/pumps/scheduled_basals': return json({ scheduledBasals: [] });
+          case '/api/v2/pumps/normal_boluses': return json({ normalBoluses: [{ pumpTimestamp: new Date(date).toISOString(), insulinDelivered: 1 }] });
+          case '/api/v2/cgm/readings': return json({ readings: [] });
+          case '/api/v3/session/users': return json({ currentUser: { meterUnits: units, glookoCode: 'fixture' } });
+          case '/api/v3/graph/data': return json({ series: { cgmNormal: [{ x: date / 1000, y: 6 }, { x: date / 1000 + 300, value: 15000 }] } });
+          default: throw new Error('Unexpected fixture path');
+        }
+      });
+      try {
+        await connector.reconcile(tenant);
+        for (const expectedHashes of [2, 3]) {
+          if (expectedHashes === 3) units = 'mmoll';
+          const previous = await state.storage.get<Record<string, unknown>>(key);
+          await state.storage.put(key, { ...previous, nextDue: 0 });
+          await connector.alarm();
+          const saved = await state.storage.get<{ failures: number; progress: { cursors: object }; hashes: object }>(key);
+          expect(saved?.failures).toBe(0);
+          expect(saved?.progress.cursors).toEqual({});
+          expect(Object.keys(saved!.hashes)).toHaveLength(expectedHashes);
+        }
+      } finally {
+        fetcher.mockRestore();
+        await state.storage.deleteAlarm();
+      }
+    });
+    await runInDurableObject(env.ENTRY_STORE.getByName(tenant), (_instance, state) => {
+      const entries = state.storage.sql.exec('SELECT json_extract(body,\'$.sgv\') AS sgv, revision FROM documents WHERE collection=\'entries\' ORDER BY sort_time').toArray();
+      expect(entries).toEqual([{ sgv: 108, revision: 1 }, { sgv: 150, revision: 1 }]);
+      expect(state.storage.sql.exec("SELECT revision FROM documents WHERE collection='treatments'").toArray()).toEqual([{ revision: 1 }]);
+    });
   });
   it('auto mode falls back only on API 422, submits decoded CSRF and reads v3 graph', async () => {
     const mocked = sequence([

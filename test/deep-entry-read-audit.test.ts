@@ -95,17 +95,17 @@ describe("deep entry read audit", () => {
           "repeats": [
             {
               "expensive": [],
-              "reads": 21,
+              "reads": 19,
               "writes": 0,
             },
             {
               "expensive": [],
-              "reads": 21,
+              "reads": 19,
               "writes": 0,
             },
             {
               "expensive": [],
-              "reads": 21,
+              "reads": 19,
               "writes": 0,
             },
           ],
@@ -115,17 +115,17 @@ describe("deep entry read audit", () => {
           "repeats": [
             {
               "expensive": [],
-              "reads": 21,
+              "reads": 19,
               "writes": 0,
             },
             {
               "expensive": [],
-              "reads": 21,
+              "reads": 19,
               "writes": 0,
             },
             {
               "expensive": [],
-              "reads": 21,
+              "reads": 19,
               "writes": 0,
             },
           ],
@@ -160,7 +160,7 @@ describe("deep entry read audit", () => {
                   "sql": "SELECT EXISTS( SELECT 1 FROM documents WHERE collection = 'entries' AND sort_time >= ? ORDER BY sort_time DESC, id ASC LIMIT 1 OFFSET 10000 ) AS present",
                 },
               ],
-              "reads": 598,
+              "reads": 596,
               "writes": 0,
             },
             {
@@ -190,7 +190,7 @@ describe("deep entry read audit", () => {
                   "sql": "SELECT EXISTS( SELECT 1 FROM documents WHERE collection = 'entries' AND sort_time >= ? ORDER BY sort_time DESC, id ASC LIMIT 1 OFFSET 10000 ) AS present",
                 },
               ],
-              "reads": 598,
+              "reads": 596,
               "writes": 0,
             },
             {
@@ -220,7 +220,7 @@ describe("deep entry read audit", () => {
                   "sql": "SELECT EXISTS( SELECT 1 FROM documents WHERE collection = 'entries' AND sort_time >= ? ORDER BY sort_time DESC, id ASC LIMIT 1 OFFSET 10000 ) AS present",
                 },
               ],
-              "reads": 598,
+              "reads": 596,
               "writes": 0,
             },
           ],
@@ -243,7 +243,7 @@ describe("deep entry read audit", () => {
                   "sql": "SELECT COUNT(*) AS count FROM documents WHERE collection = 'entries' AND ('integer' IN ('integer', 'real') AND sort_time >= ?)",
                 },
               ],
-              "reads": 1160,
+              "reads": 1158,
               "writes": 0,
             },
             {
@@ -261,7 +261,7 @@ describe("deep entry read audit", () => {
                   "sql": "SELECT COUNT(*) AS count FROM documents WHERE collection = 'entries' AND ('integer' IN ('integer', 'real') AND sort_time >= ?)",
                 },
               ],
-              "reads": 1160,
+              "reads": 1158,
               "writes": 0,
             },
             {
@@ -279,7 +279,7 @@ describe("deep entry read audit", () => {
                   "sql": "SELECT COUNT(*) AS count FROM documents WHERE collection = 'entries' AND ('integer' IN ('integer', 'real') AND sort_time >= ?)",
                 },
               ],
-              "reads": 1160,
+              "reads": 1158,
               "writes": 0,
             },
           ],
@@ -326,17 +326,17 @@ describe("deep entry read audit", () => {
                   "sql": "SELECT id, body, sort_time FROM documents WHERE collection = 'entries' AND sort_time >= ? AND ((json_type(body, '$.mbg') IN ('integer', 'real') AND json_extract(body, '$.mbg') != 0) OR (json_type(body, '$.mbg') = 'text' AND length(json_extract(body, '$.mbg')) > 0 AND json_type((CASE WHEN json_valid(trim(CAST(json_extract(body, '$.mbg') AS TEXT))) THEN trim(CAST(json_extract(body, '$.mbg') AS TEXT)) ELSE 'null' END)) IN ('integer', 'real') AND abs(CAST(json_extract(body, '$.mbg') AS REAL)) <= 1.7976931348623157e308) OR json_type(body, '$.mbg') = 'true') ORDER BY sort_time DESC, id ASC LIMIT 10",
                 },
               ],
-              "reads": 863,
+              "reads": 861,
               "writes": 0,
             },
             {
               "expensive": [],
-              "reads": 7,
+              "reads": 5,
               "writes": 0,
             },
             {
               "expensive": [],
-              "reads": 7,
+              "reads": 5,
               "writes": 0,
             },
           ],

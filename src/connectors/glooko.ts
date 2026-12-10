@@ -64,21 +64,36 @@ async function authenticate(config: Config, now: number, fetcher: typeof fetch):
   }
 }
 
+function activeReading(row: Record<string, unknown>): boolean {
+  return !row.softDeleted && !row.calculated;
+}
+
+function graphDisplayMgdl(value: unknown, units: string): number | null {
+  const display = Number(value);
+  if (!Number.isFinite(display) || display <= 0) throw new ConnectorError('invalid_glucose');
+  if (/^mmol(?:\/?l)?$/i.test(units)) return Math.round(display * 18.0143);
+  if (/^mg\/?dl$/i.test(units)) return Math.round(display);
+  return null;
+}
+
 export function mapGlooko(batch: Record<string, unknown>, offset: number): SourceResult['batches'] {
   const entries: Record<string, unknown>[] = [], treatments: Record<string, unknown>[] = [];
   function entry(row: Record<string, unknown>, v3: boolean, units = ''): void {
-    if (row.softDeleted || row.calculated) return;
+    if (!activeReading(row)) return;
     const timestamp = row.timestamp || row.deviceTimestamp || row.displayTime || row.updatedAt;
     const date = (timestamp ? Date.parse(String(timestamp)) : Number(row.x) * 1000) + offset;
     const raw = Number(row.value || row.glucose || row.sgv);
-    const sgv = raw > 0 ? raw > 1000 ? Math.round(raw / 100) : Math.round(raw) : v3 ? Math.round(Number(row.y) * (/^mmol/i.test(units) ? 18.0143 : 1)) : 0;
-    if (!Number.isSafeInteger(date) || !Number.isFinite(sgv) || sgv <= 0) throw new ConnectorError('invalid_glucose');
+    if (!Number.isSafeInteger(date)) throw new ConnectorError('invalid_glucose');
+    const sgv = raw > 0 ? Math.round(raw > 1000 ? raw / 100 : raw) : v3 ? graphDisplayMgdl(row.y, units) : 0;
+    if (sgv === null) return;
+    if (!Number.isFinite(sgv) || sgv <= 0) throw new ConnectorError('invalid_glucose');
     entries.push({ type: 'sgv', device: v3 ? 'nightscout-connect-glooko-v3' : 'nightscout-connect-glooko', date, dateString: new Date(date).toISOString(), sgv, direction: 'Flat' });
   }
   for (const row of array(batch.readings || [])) entry(row, false);
   if (!entries.length && batch.v3Graph) {
     const profile = patient(record(batch.userProfile));
-    const units = String(profile.meterUnits || profile.meter_units || profile.units || '');
+    const profileUnits = profile.meterUnits || profile.meter_units || profile.units;
+    const units = typeof profileUnits === 'string' ? profileUnits.trim() : '';
     const series = record(object(batch.v3Graph).series);
     for (const name of CGM_SERIES) for (const row of array(series[name] || [])) entry(row, true, units);
   }
@@ -127,7 +142,7 @@ export async function readGlooko(config: Config, progress: SourceProgress, now: 
       batch[key!] = (await get(url.toString()))[key!];
     }
   }
-  if (config.graph && !array(batch.readings || []).length) {
+  if (config.graph && !array(batch.readings || []).some(activeReading)) {
     // Fetch display units even when login supplied a patient code; guessing
     // mg/dl for a mmol/L v3 point would silently corrupt glucose data.
     const profile = await get('/api/v3/session/users'); batch.userProfile = profile;

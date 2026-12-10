@@ -189,6 +189,7 @@ describe("complete locked UUID_HANDLING=true treatment contract", () => {
     )).toEqual([
       expect.objectContaining({ notes: "Found by UUID", identifier: TEST_UUID }),
     ]);
+    expect(await readTreatments(name, `/api/v1/treatments?find[_id][$eq]=${TEST_UUID}`)).toEqual([]);
   });
 
   it("UUID-ON-002 deletes an identifier document through its UUID", async () => {
@@ -354,6 +355,17 @@ const LEGACY_OVERRIDE: JsonObject = {
 };
 
 describe("complete issue #6923 legacy UUID regression contract", () => {
+  it("compares ObjectId ranges independently of physical UUID strings on a tied treatment page", async () => {
+    const name = tenant("legacy-uuid-range");
+    const date = String(LEGACY_OVERRIDE.created_at);
+    const earlier = "111111111111111111111111", later = "111111111111111111111112";
+    await insertRawTreatment(name, LEGACY_OVERRIDE);
+    await writeTreatment(name, { _id: later, eventType: "Note", created_at: date });
+    const query = `/api/v1/treatments?find[created_at]=${encodeURIComponent(date)}&sort[created_at]=1&sort[_id]=1&find[_id]`;
+    expect((await readTreatments(name, query + "[$gt]=" + earlier)).map(d => d._id)).toEqual([later]);
+    expect((await readTreatments(name, query + "[$lt]=zzzz")).map(d => d._id)).toEqual([LEGACY_UUID]);
+    expect((await readTreatments(name, query + "[$eq]=" + LEGACY_UUID)).map(d => d._id)).toEqual([LEGACY_UUID]);
+  });
   it("deletes a legacy document whose UUID is stored directly in _id", async () => {
     const name = tenant("legacy-uuid-delete");
     await insertRawTreatment(name, LEGACY_OVERRIDE);

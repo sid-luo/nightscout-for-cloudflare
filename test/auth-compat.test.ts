@@ -761,6 +761,109 @@ describe("locked Nightscout v15.0.7 authorization compatibility", () => {
     });
   });
 
+  it("keeps valid HTTP reads independent of the number of recent authorization failures", async () => {
+    const stub = env.ENTRY_STORE.getByName(tenant("auth-cleanup-read-budget"));
+    const base = Date.now() + 30_000;
+    let sqlPrototype!: SqlStorage;
+    await runInDurableObject(stub, async (_instance, state) => {
+      sqlPrototype = Object.getPrototypeOf(state.storage.sql) as SqlStorage;
+      state.storage.transactionSync(() => {
+        for (let n = 0; n < 256; n++) {
+          state.storage.sql.exec("INSERT INTO authorization_failures(ip,retry_at,updated_at) VALUES(?,?,?)",
+            "fixture-" + n, base + n, base);
+        }
+      });
+    });
+    await evictDurableObject(stub);
+    const nativeExec = sqlPrototype.exec;
+    const cold: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+    const activation = vi.spyOn(sqlPrototype, "exec").mockImplementation(function (this: SqlStorage, sql, ...bindings) {
+      const cursor = nativeExec.call(this, sql, ...bindings);
+      if (sql.includes("MIN(retry_at)")) cold.push(cursor);
+      return cursor;
+    });
+    try {
+      await runInDurableObject(stub, () => {});
+      const coldReads = cold.reduce((n, cursor) => n + cursor.rowsRead, 0);
+      console.log("AUTH_CLEANUP_ACTIVATION=" + JSON.stringify({ calls: cold.length, coldReads }));
+      expect(cold).toHaveLength(1);
+      expect(coldReads).toBe(256);
+    } finally {
+      activation.mockRestore();
+    }
+    await runInDurableObject(stub, async (instance, state) => {
+      expect(await state.storage.getAlarm()).toBe(base + 60_001);
+      const configured = { ...configuredWorkerEnv("readable", "0"),
+        ENTRY_STORE: { getByName: () => instance } } as unknown as Parameters<typeof worker.fetch>[1];
+      const headers = { "api-secret": await adminDigest(), "CF-Connecting-IP": "192.0.2.1" };
+      const exec = state.storage.sql.exec.bind(state.storage.sql);
+      const cursors: { cursor: SqlStorageCursor<Record<string, SqlStorageValue>>; failures: boolean }[] = [];
+      const spy = vi.spyOn(state.storage.sql, "exec").mockImplementation((statement, ...bindings) => {
+        const cursor = exec(statement, ...bindings);
+        cursors.push({ cursor, failures: statement.includes("authorization_failures") });
+        return cursor;
+      });
+      try {
+        const reports = [];
+        for (let n = 0; n < 3; n++) {
+          cursors.length = 0;
+          const response = await worker.fetch(new Request("https://example.test/api/v1/entries.json?count=1", { headers }), configured);
+          expect(response.status).toBe(200);
+          expect(await response.json()).toEqual([]);
+          reports.push({
+            rows: cursors.reduce((sum, row) => sum + row.cursor.rowsRead, 0),
+            failureTableRows: cursors.filter(row => row.failures).reduce((sum, row) => sum + row.cursor.rowsRead, 0),
+            writes: cursors.reduce((sum, row) => sum + row.cursor.rowsWritten, 0),
+          });
+        }
+        console.log("AUTH_CLEANUP_HTTP=" + JSON.stringify(reports));
+        expect(reports.every(row => row.failureTableRows < 5 && row.writes === 0)).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await instance.authorizationDelay("fixture-0", base - 20)).toBe(20);
+      await instance.authorizationSucceeded("fixture-0");
+      expect(await state.storage.getAlarm()).toBe(base + 60_002);
+      await instance.authorizationFailed("new-earliest", base - 100, 0);
+      expect(await state.storage.getAlarm()).toBe(base + 59_901);
+      expect(await instance.authorizationDelay("fixture-1", base + 60_001)).toBe(0);
+      expect(state.storage.sql.exec("SELECT ip FROM authorization_failures WHERE ip='new-earliest'").toArray()).toEqual([]);
+      expect(await state.storage.getAlarm()).toBe(base + 60_002);
+    });
+  });
+
+  it("rechecks the persisted cleanup deadline after a failed transaction and capacity eviction", async () => {
+    const stub = env.ENTRY_STORE.getByName(tenant("auth-cleanup-rollback"));
+    const base = Date.now() + 3_600_000;
+    await runInDurableObject(stub, async (instance, { storage }) => {
+      await instance.authorizationFailed("oldest", base, 0);
+      await instance.authorizationFailed("next", base + 50, 0);
+      storage.sql.exec(`CREATE TRIGGER rollback_auth_insert BEFORE INSERT ON authorization_failures
+        WHEN NEW.ip = 'failed' BEGIN SELECT RAISE(ABORT, 'synthetic transaction rollback'); END`);
+      await expect(instance.authorizationFailed("failed", base + 60_001, 0)).rejects.toThrow("synthetic transaction rollback");
+      expect(storage.sql.exec("SELECT ip FROM authorization_failures ORDER BY retry_at").toArray()).toEqual([
+        { ip: "oldest" }, { ip: "next" },
+      ]);
+      expect(await storage.getAlarm()).toBe(base + 60_001);
+      expect(await instance.authorizationDelay("oldest", base + 60_001)).toBe(0);
+      expect(storage.sql.exec("SELECT ip FROM authorization_failures").toArray()).toEqual([{ ip: "next" }]);
+      expect(await storage.getAlarm()).toBe(base + 60_051);
+      storage.transactionSync(() => {
+        for (let n = 1; n < 4096; n++) {
+          storage.sql.exec("INSERT INTO authorization_failures(ip,retry_at,updated_at) VALUES(?,?,?)",
+            "extra-" + n, base + 50 + n, base + 50 + n);
+        }
+      });
+    });
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, async (instance, { storage }) => {
+      await instance.authorizationFailed("full", base + 5000, 1);
+      expect(storage.sql.exec("SELECT ip FROM authorization_failures WHERE ip='next'").toArray()).toEqual([]);
+      expect(storage.sql.exec("SELECT COUNT(*) AS n FROM authorization_failures").one().n).toBe(4096);
+      expect(await storage.getAlarm()).toBe(base + 60_052);
+    });
+  });
+
   it("persists the locked per-IP failure delay and clears it on successful auth", async () => {
     const tenantName = tenant("auth-delay");
     const stub = env.ENTRY_STORE.getByName(tenantName);

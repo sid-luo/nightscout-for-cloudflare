@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { SELF, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import packageMetadata from "../package.json";
 import worker from "../src/index";
 import type { EntryStore } from "../src/entry-store";
 import { createJwtSecret, issueJwt, verifyJwt } from "../src/jwt";
@@ -69,7 +70,8 @@ describe("official Nightscout UI assets", () => {
     expect(html).toContain('id="nscf-about"');
     expect(html).toContain('Upstream version <span class="version"></span>');
     expect(html).toContain("<strong>Nightscout for Cloudflare</strong>");
-    expect(html).toContain("Version <strong>20261129-beta</strong>");
+    const release: { version: string; nscfVersion?: string } = packageMetadata;
+    expect(html).toContain(`Version <strong>${release.nscfVersion ?? release.version}</strong>`);
     expect(html).toContain(
       'href="https://github.com/sid-luo/nightscout-for-cloudflare"',
     );

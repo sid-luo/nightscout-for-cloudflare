@@ -72,6 +72,7 @@ export interface HistoryFilter {
   field: string;
   operator: HistoryFilterOperator;
   value: string | number;
+  literalId?: true;
 }
 
 export interface HistorySort {
@@ -136,8 +137,8 @@ function parseDate(entry: Record<string, unknown>): number {
     date = Date.now();
   }
 
-  if (!Number.isSafeInteger(date)) {
-    throw new ApiError(400, "invalid_entry", "date must be a safe epoch-millisecond integer");
+  if (!Number.isFinite(new Date(date).getTime())) {
+    throw new ApiError(400, "invalid_entry", "date must be a valid epoch-millisecond timestamp");
   }
   return date;
 }
@@ -258,32 +259,48 @@ export function parseEntryPayload(value: unknown): ValidatedEntry[] {
   return values.map(validateEntry);
 }
 
-function sanitizeLegacyEntry(value: unknown): unknown {
-  return isRecord(value) ? sanitizeStoredDocument(value) : value;
+function legacyEntryDocuments(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (!isRecord(value)) {
+    throw new ApiError(400, "invalid_entry", "expected an entry object or an array of objects");
+  }
+  // A single object requires its own date field, matching the legacy uploader.
+  return Object.prototype.hasOwnProperty.call(value, "date") ? [value] : [];
+}
+
+function sanitizeLegacyEntry(value: unknown): Record<string, unknown> {
+  if (!isRecord(value)) {
+    throw new ApiError(400, "invalid_entry", "each entry must be a JSON object");
+  }
+  try {
+    return sanitizeStoredDocument(value);
+  } catch (error) {
+    if (error instanceof RangeError) throw new ApiError(400, "invalid_entry", error.message);
+    throw error;
+  }
 }
 
 export function legacyEntryPreview(value: unknown): unknown[] {
-  const sanitized = Array.isArray(value)
-    ? value.map(sanitizeLegacyEntry)
-    : sanitizeLegacyEntry(value);
-  if (Array.isArray(sanitized)) return sanitized;
-  if (isRecord(sanitized) && Object.prototype.hasOwnProperty.call(sanitized, "date")) {
-    return [sanitized];
-  }
-  return [];
+  return legacyEntryDocuments(value).map(sanitizeLegacyEntry);
+}
+
+export function removeLegacyEntryCredentials(document: Record<string, unknown>): void {
+  delete document.secret;
+  delete document.token;
 }
 
 export function parseLegacyEntryPayload(
   value: unknown,
   configuredMaxBatchSize?: unknown,
 ): ValidatedEntry[] {
-  if (Array.isArray(value)) {
-    const maximum = configuredPositiveInteger(configuredMaxBatchSize, DEFAULT_ENTRIES_MAX_BATCH_SIZE);
-    checkEntryBatchSize(value.length, maximum);
-    return value.map((entry) => validateEntry(sanitizeLegacyEntry(entry)));
-  }
-  // A single object requires its own date field, matching the legacy uploader.
-  return legacyEntryPreview(value).map(validateEntry);
+  const entries = legacyEntryDocuments(value);
+  const maximum = configuredPositiveInteger(configuredMaxBatchSize, DEFAULT_ENTRIES_MAX_BATCH_SIZE);
+  checkEntryBatchSize(entries.length, maximum);
+  return entries.map((value) => {
+    const entry = sanitizeLegacyEntry(value);
+    removeLegacyEntryCredentials(entry);
+    return validateEntry(entry);
+  });
 }
 
 const LEGACY_NUMERIC_ENTRY_FIELDS = new Set([
@@ -378,7 +395,7 @@ export function parseHistoryQuery(
     if (!LEGACY_NUMERIC_ENTRY_FIELDS.has(field) && !LEGACY_STRING_ENTRY_FIELDS.has(field)) {
       throw new ApiError(400, "unsupported_query_filter", `unsupported Entries filter ${name}`);
     }
-    if (field === "_id" && operator !== "eq") {
+    if (field === "_id" && operator !== "eq" && (operator === "ne" || !OBJECT_ID.test(value))) {
       throw new ApiError(400, "unsupported_query_filter", `unsupported Entries filter ${name}`);
     }
     const normalizedId = field === "_id" ? normalizeLegacyIdValue(value).value : value;
@@ -391,6 +408,7 @@ export function parseHistoryQuery(
       field,
       operator,
       value: parsedValue,
+      ...(field === "_id" && match[2] === "eq" ? { literalId: true } : {}),
     });
   }
 

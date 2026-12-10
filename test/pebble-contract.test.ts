@@ -1,6 +1,8 @@
-import { SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { buildNightscoutPebbleResponse } from "../src/pebble";
+import worker from "../src/index";
 import { calculatePluginProperties } from "../src/plugins/properties";
 import type { PluginPropertyContext } from "../src/plugins/properties";
 
@@ -195,5 +197,59 @@ describe("locked Nightscout v15.0.7 Pebble endpoint", () => {
     const head = await SELF.fetch(`https://example.test/pebble?tenant=${tenant}`, { method: "HEAD" });
     expect(head.status).toBe(200);
     expect(await head.text()).toBe("");
+  });
+
+  it("serves requested glucose and calibration history beyond the plugin calculation window", async () => {
+    const tenant = `pebble-history-${crypto.randomUUID().slice(0, 8)}`;
+    const now = Date.now();
+    const glucose = Array.from({ length: 1001 }, (_, i) => ({
+      type: "sgv", sgv: 100 + i % 120, date: now - (1001 - i) * 60_000, direction: "Flat",
+    }));
+    const calibrations = [1, 2, 3].map(i => ({
+      type: "cal", date: now - (4 - i) * FIVE_MINUTES, slope: i, intercept: 10, scale: 1,
+    }));
+    const created = await SELF.fetch(`https://example.test/api/v1/entries?tenant=${tenant}`, {
+      method: "POST", headers: { "api-secret": await secretDigest(), "Content-Type": "application/json" },
+      body: JSON.stringify([...glucose, ...calibrations]),
+    });
+    expect(created.status).toBe(200);
+    const store = env.ENTRY_STORE.getByName(tenant);
+    const previous = await runInDurableObject(store, instance => {
+      const settings = (instance as unknown as { env: { ENABLE?: string } }).env;
+      const saved = settings.ENABLE;
+      settings.ENABLE = "rawbg";
+      return saved;
+    });
+    try {
+      const read = async (count: number) => {
+        const response = await SELF.fetch(`https://example.test/pebble?tenant=${tenant}&count=${count}`);
+        expect(response.status).toBe(200);
+        return response.json<{ bgs: { datetime: number }[]; cals: { slope: number }[] }>();
+      };
+      const short = await read(2);
+      const long = await read(96);
+      expect(long.bgs.map(bg => bg.datetime)).toEqual(glucose.slice(-96).reverse().map(bg => bg.date));
+      expect(long.bgs.slice(0, 2)).toEqual(short.bgs);
+      expect(short.cals.map(cal => cal.slope)).toEqual([3, 2]);
+      expect(long.cals.map(cal => cal.slope)).toEqual([3, 2, 1]);
+      const capped = await read(1500);
+      expect(capped.bgs.map(bg => bg.datetime)).toEqual(glucose.slice(-1000).reverse().map(bg => bg.date));
+      // An older isolate ignores the extended count and only offers its shared snapshot.
+      const previousApi = { getByName: () => ({
+        resolveHttpAuthorizationJson: (input: string) => store.resolveHttpAuthorizationJson(input),
+        getPluginPropertyResponseJson: (at: number) => store.getPluginPropertyResponseJson(at),
+        getDdataSnapshotJson: (at: number, frame: boolean) => store.getDdataSnapshotJson(at, frame),
+      }) };
+      const rolling = await worker.fetch(new Request(`https://example.test/pebble?tenant=${tenant}&count=96`),
+        { ...env, ENTRY_STORE: previousApi } as unknown as Parameters<typeof worker.fetch>[1]);
+      expect(rolling.status).toBe(200);
+      expect((await rolling.json<{ bgs: unknown[] }>()).bgs).toEqual(long.bgs);
+    } finally {
+      await runInDurableObject(store, instance => {
+        const settings = (instance as unknown as { env: { ENABLE?: string } }).env;
+        if (previous === undefined) delete settings.ENABLE;
+        else settings.ENABLE = previous;
+      });
+    }
   });
 });
